@@ -1,0 +1,239 @@
+const crypto = require('crypto');
+const config = require('./config');
+const { db } = require('./db');
+const { getAll, attrs, relId } = require('./pco');
+const { clean, measure } = require('../public/text');
+
+const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+
+const NO_CAMPUS = 'Sin campus';
+const MAX_PEOPLE = 10000;      // límite de LabsMobile por petición
+const MAX_PARTS = 3;
+const TESTS_PER_DAY = 10;
+const CALC_MINUTES = 15;
+
+// ---------- Modo: SIMULADO hasta que un administrador lo cambie ----------
+
+const isReal = () => db.prepare("SELECT value FROM settings WHERE key = 'sms_mode'").get()?.value === 'real';
+function setReal(real) {
+  db.prepare("INSERT INTO settings (key, value) VALUES ('sms_mode', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(real ? 'real' : 'simulated');
+}
+
+// ---------- LabsMobile ----------
+
+const configured = () => !!(config.labs.user && config.labs.token);
+async function labs(path, body) {
+  if (!configured()) throw bad('Faltan LABS_USER / LABS_TOKEN en la configuración', 503);
+  const res = await fetch(config.labs.base + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: 'Basic ' + Buffer.from(`${config.labs.user}:${config.labs.token}`).toString('base64'), 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+    signal: AbortSignal.timeout(60000),
+  });
+  return { status: res.status, body: await res.json() };
+}
+/** Créditos que quedan, o null si no se puede saber */
+async function balance() {
+  try {
+    const { status, body } = await labs('/json/balance');
+    return status === 200 && body.credits !== undefined ? Number(body.credits) : null;
+  } catch {
+    return null;
+  }
+}
+
+// ---------- Listas y ciudades de Planning Center ----------
+
+let catalogCache = null;
+/** Listas y campus, guardados 5 minutos. Las personas nunca se guardan: se leen en cada cálculo. */
+async function catalog() {
+  if (catalogCache && Date.now() - catalogCache.at < 5 * 60000) return catalogCache.value;
+  const [lists, campuses] = await Promise.all([getAll('/people/v2/lists', { order: 'name' }), getAll('/people/v2/campuses')]);
+  const value = {
+    lists: lists.data.map((l) => ({ id: String(l.id), name: String(attrs(l).name || '').trim(), total: attrs(l).total_people ?? null })),
+    campuses: campuses.data.map((c) => String(attrs(c).name || '').trim()).filter(Boolean),
+  };
+  catalogCache = { at: Date.now(), value };
+  return value;
+}
+
+// ---------- A quién le llega ----------
+
+/** 34XXXXXXXXX si es un móvil español; si no, null */
+function spanishMobile(value) {
+  let n = String(value || '').replace(/\D/g, '').replace(/^00/, '');
+  if (/^\d{9}$/.test(n)) n = '34' + n;
+  return /^34(6\d|7[1-9])\d{7}$/.test(n) ? n : null;
+}
+
+/** Personas de la lista (leídas ahora mismo de PCO) que son del campus, han dado permiso y tienen móvil español */
+function pickRecipients({ data, included }, campus, consentField) {
+  const byKey = new Map(included.map((i) => [`${i.type}:${i.id}`, i]));
+  const related = (p, rel, type) => (p.relationships?.[rel]?.data || []).map((r) => byKey.get(`${type}:${r.id}`)).filter(Boolean);
+  const out = { total: data.length, otherCampus: 0, noConsent: 0, children: 0, inactive: 0, noMobile: 0, repeated: 0 };
+  const phones = new Set();
+  for (const p of data) {
+    const campusId = relId(p, 'primary_campus');
+    const name = campusId ? String(attrs(byKey.get(`Campus:${campusId}`)).name || '').trim() : NO_CAMPUS;
+    if (campus && name !== campus) { out.otherCampus++; continue; }
+    const answers = related(p, 'field_data', 'FieldDatum').filter((f) => relId(f, 'field_definition') === consentField);
+    if (!answers.length || !answers.every((f) => String(attrs(f).value).trim().toLowerCase() === 'true')) { out.noConsent++; continue; }
+    if (attrs(p).child) { out.children++; continue; }
+    if (attrs(p).status && attrs(p).status !== 'active') { out.inactive++; continue; }
+    const weight = (t) => (/m[oó]vil|mobile/i.test(attrs(t).location || '') ? 2 : 0) + (attrs(t).primary ? 1 : 0);
+    const mobile = related(p, 'phone_numbers', 'PhoneNumber').sort((a, b) => weight(b) - weight(a))
+      .map((t) => spanishMobile(attrs(t).number) || spanishMobile(attrs(t).e164)).find(Boolean);
+    if (!mobile) { out.noMobile++; continue; }
+    if (phones.has(mobile)) { out.repeated++; continue; }
+    phones.add(mobile);
+  }
+  return { phones: [...phones], stats: out };
+}
+
+// ---------- Permisos y topes de cada uno ----------
+
+const LOCAL_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: config.tz });
+/** SMS y pruebas de hoy (hora local). Cuenta también lo que está en marcha o quedó sin respuesta. */
+function usage(userId) {
+  const today = LOCAL_DAY.format(new Date());
+  const rows = db.prepare("SELECT kind, people * parts AS sms, created_at FROM sms_sends WHERE user_id = ? AND kind != 'simulated' AND status != 'error' AND created_at >= datetime('now', '-2 days')").all(userId)
+    .filter((r) => LOCAL_DAY.format(new Date(r.created_at.replace(' ', 'T') + 'Z')) === today);
+  return { sms: rows.reduce((n, r) => n + r.sms, 0), tests: rows.filter((r) => r.kind === 'test').length };
+}
+
+function readMessage(body) {
+  const text = clean(String(body?.text || '').slice(0, 2000), body?.stripAccents !== false);
+  if (!text) throw bad('Escribe el mensaje');
+  const m = measure(text);
+  if (m.parts > MAX_PARTS) throw bad(`El mensaje es demasiado largo: máximo ${MAX_PARTS} SMS por persona`);
+  return { text, m };
+}
+
+/** Lo que se ve al abrir la sección */
+async function overview(user) {
+  const [{ lists, campuses }, credits] = await Promise.all([catalog(), balance()]);
+  return {
+    configured: configured(), real: isReal(), credits,
+    daily: user.sms_daily, used: usage(user.id).sms,
+    lists,
+    campuses: user.sms_campus ? [user.sms_campus] : [...campuses, NO_CAMPUS],
+    allCampuses: !user.sms_campus,
+  };
+}
+
+// ---------- Calcular (en segundo plano: una lista grande tarda un par de minutos) ----------
+
+const calcs = new Map();
+setInterval(() => {
+  for (const [id, c] of calcs) if (c.at + CALC_MINUTES * 60000 < Date.now()) calcs.delete(id);
+}, 60000).unref();
+
+async function startCalc(user, body) {
+  const { text, m } = readMessage(body);
+  const list = (await catalog()).lists.find((l) => l.id === String(body?.list || ''));
+  if (!list) throw bad('Elige una lista');
+    if (!user.sms_campus && typeof body?.campus !== 'string') throw bad('Elige una ciudad');
+  const campus = user.sms_campus || body.campus; // vacío = todas
+  if ([...calcs.values()].some((c) => c.userId === user.id && c.state === 'working')) throw bad('Ya hay un cálculo en marcha. Espera a que termine.', 409);
+  const id = crypto.randomUUID();
+  const calc = { userId: user.id, at: Date.now(), state: 'working', list: list.name, campus, text, m, real: isReal() };
+  calcs.set(id, calc);
+  getAll(`/people/v2/lists/${list.id}/people`, { include: 'phone_numbers,field_data,primary_campus' })
+    .then((res) => {
+      const { phones, stats } = pickRecipients(res, campus, config.smsConsentField);
+      if (!phones.length) throw bad('Nadie de esta selección tiene permiso y móvil español');
+      if (phones.length > MAX_PEOPLE) throw bad(`Son más de ${MAX_PEOPLE} personas. Elige una ciudad o una lista más pequeña.`);
+      Object.assign(calc, { state: 'ready', at: Date.now(), phones, stats });
+    })
+    .catch((err) => Object.assign(calc, { state: 'error', at: Date.now(), error: err.status && err.message ? err.message : 'No se pudo leer Planning Center. Prueba otra vez.' }));
+  return { id };
+}
+
+function getCalc(user, id) {
+  const c = calcs.get(String(id));
+  if (!c || c.userId !== user.id) throw bad('Este cálculo ha caducado o ya se ha enviado. Calcula otra vez.', 404);
+  return c;
+}
+async function calcStatus(user, id) {
+  const c = getCalc(user, id);
+  if (c.state === 'working') return { state: c.state };
+  if (c.state === 'error') return { state: c.state, error: c.error };
+  return {
+    state: c.state, real: c.real, list: c.list, campus: c.campus, text: c.text, people: c.phones.length, parts: c.m.parts,
+    sms: c.phones.length * c.m.parts, stats: c.stats, credits: await balance(), optOut: /\bbaja\b/i.test(c.text),
+  };
+}
+
+// ---------- Enviar ----------
+
+async function checkSpend(user, sms) {
+  const credits = await balance();
+  if (credits === null) throw bad('No se puede comprobar el saldo de LabsMobile. Prueba más tarde.', 503);
+  if (credits < sms) throw bad(`Falta saldo en LabsMobile: hacen falta ${sms} créditos y hay ${credits}`);
+}
+/** Sin `await` entre esto y guardar el envío: dos a la vez no pueden pasarse del tope */
+function checkDaily(user, sms) {
+  const used = usage(user.id);
+  if (used.sms + sms > user.sms_daily) throw bad(`Superas tu tope diario: ${user.sms_daily} SMS, y hoy llevas ${used.sms}`);
+  return used;
+}
+
+async function deliver(user, kind, { phones, text, m, list = '', campus = '' }) {
+  const { lastInsertRowid } = db.prepare("INSERT INTO sms_sends (user_id, user_name, kind, list_name, campus, people, parts, text, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sending')")
+    .run(user.id, user.name || user.email, kind, list, campus, phones.length, m.parts, text);
+  const finish = (status, ref, response) => db.prepare('UPDATE sms_sends SET status = ?, ref = ?, response = ? WHERE id = ?').run(status, String(ref || ''), String(response || '').slice(0, 300), lastInsertRowid);
+  const body = { message: text, recipient: phones.map((msisdn) => ({ msisdn })), label: 'planning-center' };
+  if (config.smsSender) body.tpoa = config.smsSender;
+  if (m.parts > 1) body.long = 1;
+  if (m.unicode) body.ucs2 = 1;
+  if (kind === 'simulated') body.test = 1;
+  let out;
+  try {
+    out = await labs('/json/send', body);
+  } catch (err) {
+    finish('unknown', '', err.message);
+    throw bad('No llegó la respuesta de LabsMobile. NO repitas el envío: puede que los SMS sí hayan salido. Míralo antes en el Histórico de LabsMobile.', 502);
+  }
+  if (String(out.body.code) !== '0') {
+    finish('error', out.body.subid, out.body.message);
+    throw bad(`LabsMobile dio un error: ${out.body.message || out.status}`, 502);
+  }
+  finish('accepted', out.body.subid, out.body.message);
+  return { real: kind !== 'simulated', people: phones.length };
+}
+
+async function send(user, id, confirm) {
+  const c = getCalc(user, id);
+  if (c.state !== 'ready') throw bad('El cálculo aún no ha terminado');
+  if (c.real !== isReal() || (user.sms_campus && user.sms_campus !== c.campus)) throw bad('Algo ha cambiado desde el cálculo. Calcula otra vez.');
+  if (c.real) {
+    if (Number(confirm) !== c.phones.length) throw bad('Escribe el número de personas para confirmar');
+    await checkSpend(user, c.phones.length * c.m.parts);
+    getCalc(user, id); // por si se ha enviado mientras se miraba el saldo
+    checkDaily(user, c.phones.length * c.m.parts);
+  }
+  calcs.delete(String(id)); // un cálculo solo sirve para un envío
+  return deliver(user, c.real ? 'real' : 'simulated', c);
+}
+
+async function sendTest(user, body) {
+  const { text, m } = readMessage(body);
+  const phone = spanishMobile(body?.phone);
+  if (!phone) throw bad('Escribe un móvil español');
+  const real = isReal();
+  if (real) {
+    await checkSpend(user, m.parts);
+    if (checkDaily(user, m.parts).tests >= TESTS_PER_DAY) throw bad(`Ya has hecho ${TESTS_PER_DAY} pruebas hoy`);
+  }
+  return deliver(user, real ? 'test' : 'simulated', { phones: [phone], text, m });
+}
+
+/** Últimos envíos: los admins ven todos; los demás, los suyos */
+function history(user) {
+  const cols = 'id, user_name, kind, list_name, campus, people, parts, text, status, response, created_at';
+  return user.is_admin
+    ? db.prepare(`SELECT ${cols} FROM sms_sends ORDER BY id DESC LIMIT 100`).all()
+    : db.prepare(`SELECT ${cols} FROM sms_sends WHERE user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id);
+}
+
+module.exports = { catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, _test: { spanishMobile, pickRecipients } };

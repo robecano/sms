@@ -1,0 +1,103 @@
+const express = require('express');
+const path = require('path');
+const config = require('./src/config');
+const auth = require('./src/auth');
+const { db } = require('./src/db');
+
+if (config.sessionSecret.length < 32) {
+  console.error('Falta SESSION_SECRET (mínimo 32 caracteres).');
+  process.exit(1);
+}
+
+const app = express();
+if (config.production) app.set('trust proxy', 1);
+app.disable('x-powered-by');
+app.use(express.json({ limit: '20kb' }));
+app.use((_req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'same-origin');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
+  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
+  if (config.production) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+  next();
+});
+// Las peticiones que cambian datos deben venir de la propia web
+app.use('/api', (req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.headers.origin) {
+    let host = null;
+    try { host = new URL(req.headers.origin).host; } catch { /* origen no válido */ }
+    if (host !== req.headers.host) return res.status(403).json({ error: 'Origen no permitido' });
+  }
+  next();
+});
+app.use(auth.loadUser);
+
+const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
+
+app.get('/healthz', (_req, res) => res.json({ ok: true }));
+
+// ---------- Sesión ----------
+
+const isSuper = (u) => !!u.is_admin && u.email === config.adminEmail;
+const meOut = (u) => ({ email: u.email, name: u.name, is_admin: !!u.is_admin, super: isSuper(u) });
+
+const loginLimit = auth.limiter(8, 15 * 60 * 1000);
+app.post('/api/login', (req, res) => {
+  if (loginLimit.blocked(req.ip)) throw bad('Demasiados intentos. Prueba en unos minutos.', 429);
+  const email = String(req.body?.email || '').trim().toLowerCase();
+  const user = email ? db.prepare('SELECT * FROM users WHERE email = ?').get(email) : null;
+  if (!auth.checkLogin(user, String(req.body?.password || ''))) {
+    loginLimit.hit(req.ip);
+    throw bad('Email o contraseña incorrectos', 401);
+  }
+  loginLimit.clear(req.ip);
+  db.prepare('UPDATE users SET last_login_at = CURRENT_TIMESTAMP WHERE id = ?').run(user.id);
+  auth.setSessionCookie(res, user);
+  res.json(meOut(user));
+});
+app.post('/api/logout', (_req, res) => (auth.clearSessionCookie(res), res.json({ ok: true })));
+app.get('/api/me', auth.requireAuth, (req, res) => res.json(meOut(req.user)));
+
+const pwLimit = auth.limiter(8, 15 * 60 * 1000);
+app.post('/api/me/password', auth.requireAuth, (req, res) => {
+  if (pwLimit.blocked(req.ip)) throw bad('Demasiados intentos. Prueba en unos minutos.', 429);
+  const user = db.prepare('SELECT * FROM users WHERE id = ?').get(req.user.id);
+  if (isSuper(user)) throw bad('Tu contraseña se cambia en Coolify (ADMIN_PASSWORD)');
+  if (!auth.checkLogin(user, String(req.body?.current || ''))) {
+    pwLimit.hit(req.ip);
+    throw bad('La contraseña actual no es correcta');
+  }
+  const next = String(req.body?.next || '');
+  if (next.length < 8 || next.length > 200) throw bad('La nueva contraseña debe tener entre 8 y 200 caracteres');
+  db.prepare('UPDATE users SET password_hash = ?, session_version = session_version + 1 WHERE id = ?').run(auth.hashPassword(next), user.id);
+  pwLimit.clear(req.ip);
+  auth.setSessionCookie(res, db.prepare('SELECT * FROM users WHERE id = ?').get(user.id)); // sigue dentro en este navegador
+  res.json({ ok: true });
+});
+
+app.use('/api/users', require('./src/user-routes')());
+app.use('/api/sms', require('./src/sms-routes')());
+
+app.use(express.static(path.join(__dirname, 'public')));
+app.use('/api', (_req, res) => res.status(404).json({ error: 'No encontrado' }));
+app.use((err, _req, res, _next) => {
+  if (err.name === 'PcoError') {
+    console.error(err.message);
+    return res.status(502).json({ error: err.message });
+  }
+  if (!err.status || err.status >= 500) console.error(err.status ? err.message : err);
+  res.status(err.status || 500).json({ error: err.status ? err.message : 'Error interno' });
+});
+
+// Administrador principal (ADMIN_EMAIL)
+if (config.adminEmail) {
+  db.prepare("INSERT INTO users (email, name, is_admin) VALUES (?, 'Administrador', 1) ON CONFLICT(email) DO UPDATE SET is_admin = 1, active = 1").run(config.adminEmail);
+}
+for (const [value, name] of [[config.adminEmail, 'ADMIN_EMAIL'], [config.adminPassword, 'ADMIN_PASSWORD'], [config.pco.appId && config.pco.secret, 'PCO_APP_ID / PCO_SECRET'], [config.labs.user && config.labs.token, 'LABS_USER / LABS_TOKEN']]) {
+  if (!value) console.warn(`Falta ${name}`);
+}
+
+if (require.main === module) app.listen(config.port, () => console.log(`SMS en http://localhost:${config.port}`));
+module.exports = { app };

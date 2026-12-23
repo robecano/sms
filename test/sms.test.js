@@ -1,0 +1,164 @@
+const test = require('node:test');
+const assert = require('node:assert');
+
+Object.assign(process.env, { NODE_ENV: 'test', SESSION_SECRET: 'test-'.repeat(10), DB_PATH: ':memory:', ADMIN_EMAIL: 'admin@x.es', ADMIN_PASSWORD: 'secreta', PCO_APP_ID: 'x', PCO_SECRET: 'y' });
+const { createFakePco } = require('./fake-pco');
+const { createFakeLabs } = require('./fake-labs');
+const config = require('../src/config');
+const { clean, measure } = require('../public/text');
+
+test('texto: tildes, límites y partes', () => {
+  assert.strictEqual(clean(' Reunión “hoy”… ', true), 'Reunion "hoy"...');
+  assert.strictEqual(clean('Reunión', false), 'Reunión');
+  const m = (t) => { const x = measure(t); return [x.length, x.max, x.parts, x.unicode]; };
+  assert.deepStrictEqual(m('ñé¿¡'.repeat(40)), [160, 160, 1, false]);
+  assert.deepStrictEqual(m('a'.repeat(161)), [161, 306, 2, false]);
+  assert.deepStrictEqual(m('á'.repeat(70)), [70, 70, 1, true]);
+  assert.deepStrictEqual(m('á'.repeat(135)), [135, 201, 3, true]);
+  assert.strictEqual(measure('5€').length, 3);
+});
+
+test('móviles españoles', () => {
+  const { spanishMobile } = require('../src/sms')._test;
+  for (const n of ['600 100 200', '+34 600-100-200', '0034600100200']) assert.strictEqual(spanishMobile(n), '34600100200');
+  for (const n of ['931234567', '+44 7700 900123', '', null, '700100200']) assert.strictEqual(spanishMobile(n), null);
+});
+
+test('SMS de principio a fin', async (t) => {
+  const pco = createFakePco();
+  const labs = createFakeLabs();
+  config.pco.base = await pco.listen();
+  Object.assign(config.labs, { base: await labs.listen(), user: 'u', token: 't' });
+  const { app } = require('../server');
+  const server = await new Promise((r) => { const s = app.listen(0, () => r(s)); });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  t.after(async () => { server.close(); await pco.close(); await labs.close(); });
+
+  const session = async (email, password) => {
+    let cookie = '';
+    const call = async (path, method = 'GET', body) => {
+      const res = await fetch(base + '/api' + path, { method, body: body && JSON.stringify(body), headers: { 'Content-Type': 'application/json', cookie } });
+      if (res.headers.get('set-cookie')) cookie = res.headers.get('set-cookie').split(';')[0];
+      return { status: res.status, body: await res.json() };
+    };
+    assert.strictEqual((await call('/login', 'POST', { email, password })).status, 200);
+    return call;
+  };
+  const calc = async (call, body) => {
+    const r = await call('/sms/calc', 'POST', body);
+    if (r.status !== 200) return r;
+    for (;;) {
+      const c = await call(`/sms/calc/${r.body.id}`);
+      if (c.body.state !== 'working') return { id: r.body.id, ...c };
+      await new Promise((x) => setTimeout(x, 10));
+    }
+  };
+
+  // Casos raros en la lista: sin permiso, menor, inactivo, fijo, repetido y sin campus
+  const P = pco.state.people;
+  Object.assign(P[3], { child: true, sms: true });
+  Object.assign(P[6], { status: 'inactive', sms: true });
+  Object.assign(P[9], { phone: '93 123 45 67', sms: true });
+  Object.assign(P[12], { phone: P[15].phone, sms: true });
+  P[18].campus = null;
+
+  const admin = await session('admin@x.es', 'secreta');
+  const mk = (email, extra) => admin('/users', 'POST', { email, name: email.split('@')[0], password: 'demodemo', ...extra });
+  const bcn = (await mk('bcn@x.es', { campus: 'Barcelona' })).body;
+  assert.deepStrictEqual([bcn.is_admin, bcn.sms_campus, bcn.sms_daily], [false, 'Barcelona', 5000]);
+  for (const extra of [{ daily: -1 }, { password: 'corta' }, { email: 'mal' }, { email: 'BCN@x.es' }]) assert.strictEqual((await mk('mal@x.es', extra)).status, 400);
+
+  // Permisos
+  for (const p of ['me', 'sms', 'sms/history', 'users']) assert.strictEqual((await fetch(`${base}/api/${p}`)).status, 401);
+  assert.strictEqual((await fetch(`${base}/api/logout`, { method: 'POST', headers: { origin: 'https://otra.com' } })).status, 403);
+  assert.strictEqual((await fetch(`${base}/api/login`, { method: 'POST', body: '{"email":"admin@x.es","password":"mal"}', headers: { 'Content-Type': 'application/json' } })).status, 401);
+  const ana = await session('bcn@x.es', 'demodemo');
+  assert.strictEqual((await ana('/sms/mode', 'PUT', { real: true })).status, 403);
+  assert.strictEqual((await ana('/users')).status, 403);
+  const info = (await ana('/sms')).body;
+  assert.deepStrictEqual([info.real, info.campuses, info.credits, info.lists.length], [false, ['Barcelona'], 5000, 3]);
+
+  // Calcular: su ciudad manda aunque pida otra
+  const msg = { list: '1', campus: 'Madrid', text: 'Reunión mañana. Baja: 600000000' };
+  let c = await calc(ana, msg);
+  assert.strictEqual(c.body.state, 'ready');
+  assert.strictEqual(c.body.campus, 'Barcelona');
+  assert.strictEqual(c.body.text, 'Reunion mañana. Baja: 600000000');
+  const s = c.body.stats;
+  assert.strictEqual(c.body.people + s.otherCampus + s.noConsent + s.children + s.inactive + s.noMobile + s.repeated, 240);
+  assert.deepStrictEqual([s.otherCampus, s.children, s.inactive, s.repeated], [161, 1, 1, 1]);
+  assert.strictEqual((await calc(admin, { ...msg, campus: 'Sin campus' })).body.people, 1);
+  assert.strictEqual((await calc(admin, { ...msg, campus: null })).status, 400, 'sin ciudad no se asume «todas»');
+  assert.strictEqual((await calc(admin, { ...msg, list: '999' })).status, 400);
+  assert.strictEqual((await calc(admin, { ...msg, text: 'a'.repeat(460) })).status, 400);
+
+  // Simulado: LabsMobile lo recibe con test=1; un cálculo solo sirve una vez y para quien lo hizo
+  assert.strictEqual((await admin(`/sms/calc/${c.id}/send`, 'POST', {})).status, 404);
+  assert.strictEqual((await ana(`/sms/calc/${c.id}/send`, 'POST', {})).body.real, false);
+  assert.strictEqual(labs.state.sent.at(-1).test, 1);
+  assert.strictEqual((await ana(`/sms/calc/${c.id}/send`, 'POST', {})).status, 404);
+
+  // Cambiar a REAL invalida los cálculos hechos en simulado
+  c = await calc(ana, msg);
+  assert.strictEqual((await admin('/sms/mode', 'PUT', { real: true })).body.real, true);
+  assert.strictEqual((await ana(`/sms/calc/${c.id}/send`, 'POST', { confirm: c.body.people })).status, 400);
+
+  // Real: hay que confirmar el número; dos clics a la vez solo envían una vez
+  c = await calc(ana, msg);
+  const n = c.body.people;
+  let count = labs.state.sent.length;
+  assert.strictEqual((await ana(`/sms/calc/${c.id}/send`, 'POST', {})).status, 400);
+  assert.strictEqual((await ana(`/sms/calc/${c.id}/send`, 'POST', { confirm: n + 1 })).status, 400);
+  const twice = await Promise.all([1, 2].map(() => ana(`/sms/calc/${c.id}/send`, 'POST', { confirm: n })));
+  assert.deepStrictEqual(twice.map((r) => r.status).sort(), [200, 404]);
+  assert.strictEqual(labs.state.sent.length, count + 1);
+  const sent = labs.state.sent.at(-1);
+  assert.strictEqual(sent.test, undefined);
+  assert.strictEqual(new Set(sent.recipient.map((r) => r.msisdn)).size, n);
+  assert.ok(sent.recipient.every((r) => /^34[67]\d{8}$/.test(r.msisdn)));
+  assert.strictEqual((await ana('/sms')).body.used, n);
+
+  // Tope diario y saldo
+  await admin(`/users/${bcn.id}`, 'PUT', { daily: n + 1 });
+  c = await calc(ana, msg);
+  assert.match((await ana(`/sms/calc/${c.id}/send`, 'POST', { confirm: n })).body.error, /tope diario/);
+  await admin(`/users/${bcn.id}`, 'PUT', { daily: 5000 });
+  const credits = labs.state.credits;
+  labs.state.credits = 1;
+  assert.match((await ana(`/sms/calc/${c.id}/send`, 'POST', { confirm: n })).body.error, /Falta saldo/);
+  labs.state.credits = credits;
+
+  // Error de LabsMobile (no cuenta) y respuesta perdida (sí cuenta, y no se repite sola)
+  labs.state.fail = '35';
+  assert.match((await ana(`/sms/calc/${c.id}/send`, 'POST', { confirm: n })).body.error, /Fallo simulado/);
+  labs.state.fail = null;
+  assert.strictEqual((await ana('/sms')).body.used, n);
+  c = await calc(ana, msg);
+  labs.state.drop = true;
+  count = labs.state.sent.length;
+  assert.match((await ana(`/sms/calc/${c.id}/send`, 'POST', { confirm: n })).body.error, /NO repitas/);
+  labs.state.drop = false;
+  assert.strictEqual(labs.state.sent.length, count + 1);
+  assert.strictEqual((await ana('/sms')).body.used, n * 2);
+
+  // Pruebas: solo móviles españoles y 10 al día
+  assert.strictEqual((await ana('/sms/test', 'POST', { text: 'hola', phone: '931234567' })).status, 400);
+  for (let i = 0; i < 10; i++) assert.strictEqual((await ana('/sms/test', 'POST', { text: 'hola', phone: '600100200' })).status, 200);
+  assert.match((await ana('/sms/test', 'POST', { text: 'hola', phone: '600100200' })).body.error, /10 pruebas/);
+
+  // Historial: cada uno el suyo, sin números; el admin, todo
+  const log = (await ana('/sms/history')).body;
+  assert.ok(log.every((r) => r.user_name === 'bcn') && !JSON.stringify(log).includes('34600100200'));
+  assert.ok((await admin('/sms/history')).body.length >= log.length);
+
+  // El administrador no se puede desactivar ni borrar; desactivar a alguien lo echa al momento
+  const adminId = (await admin('/users')).body.users.find((u) => u.is_admin).id;
+  assert.strictEqual((await admin(`/users/${adminId}`, 'PUT', { active: false, campus: 'Madrid' })).body.active, true);
+  assert.strictEqual((await admin(`/users/${adminId}`, 'DELETE')).status, 400);
+  assert.strictEqual((await ana('/me/password', 'POST', { current: 'demodemo', next: 'nueva-clave' })).status, 200);
+  assert.strictEqual((await ana('/sms')).status, 200);
+  await admin(`/users/${bcn.id}`, 'PUT', { active: false });
+  assert.strictEqual((await ana('/sms')).status, 401);
+  assert.strictEqual((await admin(`/users/${bcn.id}`, 'DELETE')).status, 200);
+  assert.ok((await admin('/sms/history')).body.some((r) => r.user_name === 'bcn'), 'sus envíos se conservan');
+});

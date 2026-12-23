@@ -1,0 +1,17 @@
+{
+  "name": "sms",
+  "version": "1.0.0",
+  "description": "Envío de SMS a listas de Planning Center (Hillsong España)",
+  "main": "server.js",
+  "private": true,
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node scripts/demo.js",
+    "test": "node --test \"test/*.test.js\""
+  },
+  "license": "UNLICENSED",
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}

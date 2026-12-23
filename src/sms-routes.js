@@ -1,0 +1,22 @@
+const express = require('express');
+const auth = require('./auth');
+const sms = require('./sms');
+
+const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
+
+/** /api/sms: calcular y enviar */
+module.exports = function smsRoutes() {
+  const r = express.Router();
+  r.use(auth.requireAuth);
+  r.use((_req, res, next) => (res.setHeader('Cache-Control', 'no-store'), next()));
+
+  r.get('/', wrap(async (req, res) => res.json(await sms.overview(req.user))));
+  r.get('/history', (req, res) => res.json(sms.history(req.user)));
+  r.post('/calc', wrap(async (req, res) => res.json(await sms.startCalc(req.user, req.body))));
+  r.get('/calc/:id', wrap(async (req, res) => res.json(await sms.calcStatus(req.user, req.params.id))));
+  r.post('/calc/:id/send', wrap(async (req, res) => res.json(await sms.send(req.user, req.params.id, req.body?.confirm))));
+  r.post('/test', wrap(async (req, res) => res.json(await sms.sendTest(req.user, req.body))));
+  r.put('/mode', auth.requireAdmin, (req, res) => (sms.setReal(req.body?.real === true), res.json({ real: sms.isReal() })));
+
+  return r;
+};
