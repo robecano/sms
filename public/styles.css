@@ -68,3 +68,12 @@ td .pill+.pill,td a+.pill{margin-left:6px}
 .sms-mode{margin:18px 0 0}.sms-log{margin-top:34px}.sms-log h2{font-size:19px;margin-bottom:12px}
 .form th{cursor:default;position:static}.form td.wrap{min-width:0;max-width:none}
 .users-new{margin-bottom:16px}
+
+/* ---------- Respuestas ---------- */
+.replies{display:flex;flex-direction:column;gap:14px}
+.reply{display:flex;flex-direction:column;gap:12px;padding:18px}.reply p{margin:0}
+.reply-head{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.reply-text{font-size:17px;white-space:pre-wrap;overflow-wrap:anywhere}
+.who-list{display:flex;flex-direction:column;gap:6px;font-size:14px}.person{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.person input{width:auto}
+.setup{margin-top:34px;border:1px solid var(--line);border-radius:14px;padding:14px 18px}.setup summary{cursor:pointer;font-weight:600}
+.badge{display:inline-block;min-width:18px;padding:0 5px;margin-left:6px;border-radius:999px;background:var(--accent2);color:#fff;font-size:12px;line-height:18px;text-align:center}
+.reply .btn.danger{margin-left:0}.reply .btn{padding:11px 14px}

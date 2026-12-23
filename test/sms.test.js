@@ -151,6 +151,62 @@ test('SMS de principio a fin', async (t) => {
   assert.ok(log.every((r) => r.user_name === 'bcn') && !JSON.stringify(log).includes('34600100200'));
   assert.ok((await admin('/sms/history')).body.length >= log.length);
 
+  // ---------- Respuestas ----------
+  const inbound = (token, body) => fetch(`${base}/api/inbound/${token}`, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.status);
+  assert.strictEqual((await ana('/replies')).status, 403);
+  const { inboundPath } = (await admin('/replies')).body;
+  const token = inboundPath.split('/').pop();
+  assert.ok(token.length >= 40);
+  assert.strictEqual(await inbound('malo', { msisdn: '1', message: 'x' }), 404);
+  const [A, B, D] = [P[20], P[23], P[26]]; // con móvil y permiso
+  for (const p of [A, B, D]) p.sms = true;
+  B.phone = A.phone; // comparten móvil
+  D.perms = 'editor';
+  const num = (p) => p.phone.replace(/\D/g, '');
+  const say = (p, message, timestamp = '2026-12-23 10:00:00') => inbound(token, { inbound_number: '1', msisdn: num(p), message, timestamp });
+  assert.strictEqual(await say(A, 'BAJA'), 200);
+  assert.strictEqual(await say(A, 'BAJA'), 200); // repetido por LabsMobile
+  let inbox = (await admin('/replies')).body.pending;
+  assert.strictEqual(inbox.length, 1);
+  assert.strictEqual((await admin('/me')).body.pending, 1);
+  assert.deepStrictEqual((await admin(`/replies/${inbox[0].id}/people`)).body.map((p) => p.id), [A.id, B.id]);
+
+  // Sin permiso de Editor: avisa y la respuesta sigue pendiente
+  pco.state.readOnly = true;
+  assert.strictEqual((await admin(`/replies/${inbox[0].id}/sms-off`, 'POST')).status, 502);
+  pco.state.readOnly = false;
+  assert.strictEqual((await admin('/replies')).body.pending.length, 1);
+  assert.strictEqual((await admin(`/replies/${inbox[0].id}/sms-off`, 'POST')).status, 200);
+  assert.deepStrictEqual([A.sms, B.sms, A.status], [false, false, undefined]);
+  assert.strictEqual((await admin(`/replies/${inbox[0].id}/sms-off`, 'POST')).status, 404);
+
+  // Baja completa: solo la persona elegida, y nunca alguien con permisos en PCO
+  await say(A, 'Ya no voy a la iglesia');
+  let [r] = (await admin('/replies')).body.pending;
+  assert.strictEqual((await admin(`/replies/${r.id}/inactivate`, 'POST', {})).status, 400);
+  assert.strictEqual((await admin(`/replies/${r.id}/inactivate`, 'POST', { person: D.id })).status, 400);
+  assert.strictEqual((await admin(`/replies/${r.id}/inactivate`, 'POST', { person: A.id })).status, 200);
+  assert.deepStrictEqual([A.status, B.status], ['inactive', undefined]);
+  await say(D, 'baja');
+  [r] = (await admin('/replies')).body.pending;
+  assert.match((await admin(`/replies/${r.id}/inactivate`, 'POST', { person: D.id })).body.error, /tiene permisos/);
+  assert.strictEqual(D.status, undefined);
+
+  // Si la búsqueda de PCO devolviera a todo el mundo, solo se toca a quien tiene ese móvil
+  pco.state.badSearch = true;
+  assert.deepStrictEqual((await admin(`/replies/${r.id}/people`)).body.map((p) => p.id), [D.id]);
+  pco.state.badSearch = false;
+
+  // Ignorar borra; un número desconocido no toca nada
+  assert.strictEqual((await admin(`/replies/${r.id}`, 'DELETE')).status, 200);
+  await inbound(token, { msisdn: '34699999999', message: '¿Quién sois?' });
+  [r] = (await admin('/replies')).body.pending;
+  const patches = pco.state.patches.length;
+  assert.strictEqual((await admin(`/replies/${r.id}/sms-off`, 'POST')).status, 404);
+  assert.strictEqual(pco.state.patches.length, patches);
+  const end = (await admin('/replies')).body;
+  assert.deepStrictEqual([end.pending.length, end.done.map((x) => x.status).sort()], [1, ['inactive', 'sms_off']]);
+
   // El administrador no se puede desactivar ni borrar; desactivar a alguien lo echa al momento
   const adminId = (await admin('/users')).body.users.find((u) => u.is_admin).id;
   assert.strictEqual((await admin(`/users/${adminId}`, 'PUT', { active: false, campus: 'Madrid' })).body.active, true);

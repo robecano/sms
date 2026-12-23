@@ -125,7 +125,6 @@ function smsReview(id, c) {
         row('SMS', `${num(c.sms)} (${c.parts} por persona)`), row('Saldo', c.credits === null ? 'No disponible' : `${num(c.credits)} créditos`),
         row('Fuera', `${num(s.otherCampus)} de otra ciudad, ${num(s.noConsent)} sin permiso, ${num(s.noMobile)} sin móvil español, ${num(s.children)} menores, ${num(s.inactive)} inactivos, ${num(s.repeated)} repetidos`)))),
       h('div', { class: 'creds' }, c.text),
-      c.optOut ? null : h('p', { class: 'note' }, 'El mensaje no dice cómo darse de baja.'),
       c.real ? h('label', {}, `Para confirmar, escribe el número de personas: ${c.people}`, typed) : null,
       err, h('div', { class: 'actions' }, go, cancel))));
   scrollTo(0, 0);

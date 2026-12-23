@@ -3,10 +3,12 @@ const path = require('path');
 const config = require('./src/config');
 const auth = require('./src/auth');
 const { db } = require('./src/db');
+const replies = require('./src/replies');
 
 const app = express();
 if (config.production) app.set('trust proxy', 1);
 app.disable('x-powered-by');
+app.use('/api/inbound', express.json({ limit: '20kb', type: () => true })); // venga con el tipo que venga
 app.use(express.json({ limit: '20kb' }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -16,6 +18,12 @@ app.use((_req, res, next) => {
   res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self'; script-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'");
   if (config.production) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
   next();
+});
+// Respuestas a los SMS: las manda LabsMobile, sin sesión, a una dirección con una clave
+app.post('/api/inbound/:token', (req, res) => {
+  if (!replies.validToken(req.params.token)) return res.status(404).json({ error: 'No encontrado' });
+  replies.receive(req.body);
+  res.json({ ok: true });
 });
 // Las peticiones que cambian datos deben venir de la propia web
 app.use('/api', (req, res, next) => {
@@ -36,7 +44,7 @@ app.get('/healthz', (_req, res) => res.json({ ok: true }));
 // ---------- Sesión ----------
 
 const isSuper = (u) => !!u.is_admin && u.email === config.adminEmail;
-const meOut = (u) => ({ email: u.email, name: u.name, is_admin: !!u.is_admin, super: isSuper(u) });
+const meOut = (u) => ({ email: u.email, name: u.name, is_admin: !!u.is_admin, super: isSuper(u), pending: u.is_admin ? replies.pending() : 0 });
 
 const loginLimit = auth.limiter(8, 15 * 60 * 1000);
 app.post('/api/login', (req, res) => {
@@ -73,6 +81,7 @@ app.post('/api/me/password', auth.requireAuth, (req, res) => {
 });
 
 app.use('/api/users', require('./src/user-routes')());
+app.use('/api/replies', require('./src/reply-routes')());
 app.use('/api/sms', require('./src/sms-routes')());
 
 app.use(express.static(path.join(__dirname, 'public')));

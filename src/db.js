@@ -42,6 +42,19 @@ CREATE TABLE IF NOT EXISTS sms_sends (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS sms_sends_user ON sms_sends(user_id, created_at);
+
+-- SMS recibidos. Los ignorados se borran; los demás quedan como registro de la baja.
+CREATE TABLE IF NOT EXISTS replies (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  phone TEXT NOT NULL,
+  message TEXT NOT NULL,
+  dedupe TEXT NOT NULL UNIQUE,
+  status TEXT NOT NULL DEFAULT 'new' CHECK (status IN ('new','sms_off','inactive')),
+  people TEXT NOT NULL DEFAULT '',
+  handled_by TEXT NOT NULL DEFAULT '',
+  handled_at TEXT,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
 `);
 
 // Sin SESSION_SECRET se crea uno al azar y se guarda con los datos: las sesiones siguen abiertas tras cada despliegue

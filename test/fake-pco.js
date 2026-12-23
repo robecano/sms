@@ -17,8 +17,9 @@ function createFakePco() {
       { id: '3', name: 'Grupo de Alabanza', members: people.slice(0, 30).map((p) => p.id) },
     ],
   };
+  state.patches = [];
   const person = (p) => ({
-    type: 'Person', id: p.id, attributes: { status: p.status || 'active', child: !!p.child },
+    type: 'Person', id: p.id, attributes: { name: p.name || `Persona ${p.id}`, status: p.status || 'active', child: !!p.child, people_permissions: p.perms || null, site_administrator: !!p.siteAdmin },
     relationships: {
       phone_numbers: { data: p.phone ? [{ type: 'PhoneNumber', id: `t${p.id}` }] : [] },
       field_data: { data: [{ type: 'FieldDatum', id: `s${p.id}` }] },
@@ -46,6 +47,24 @@ function createFakePco() {
       json(200, { data, included: inc(data), links: { next: offset + per < items.length ? next.toString() : null } });
     };
     if (!String(req.headers.authorization || '').startsWith('Basic ')) return json(401, { errors: [{ detail: 'Sin credenciales' }] });
+    if (req.method === 'PATCH') {
+      let raw = '';
+      req.on('data', (c) => (raw += c));
+      req.on('end', () => {
+        if (state.readOnly) return json(403, { errors: [{ detail: 'Forbidden' }] });
+        const { attributes } = JSON.parse(raw).data;
+        state.patches.push([url.pathname, attributes]);
+        const [, kind, id] = url.pathname.match(/v2\/(people|field_data)\/s?(\d+)$/);
+        const p = state.people.find((x) => x.id === id);
+        if (kind === 'people') p.status = attributes.status; else p.sms = attributes.value === 'true';
+        json(200, { data: person(p) });
+      });
+      return;
+    }
+    if (url.pathname === '/people/v2/people') {
+      const e164 = url.searchParams.get('where[search_phone_number_e164]');
+      return page((e164 && !state.badSearch ? state.people.filter((p) => p.phone.replace(/\s/g, '') === e164) : state.people).map(person), included);
+    }
     if (url.pathname === '/people/v2/campuses') return page(campusResources);
     if (url.pathname === '/people/v2/lists') return page(state.lists.map((l) => ({ type: 'List', id: l.id, attributes: { name: l.name, total_people: l.members.length } })));
     const list = state.lists.find((l) => url.pathname === `/people/v2/lists/${l.id}/people`);

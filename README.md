@@ -13,7 +13,11 @@ propios usuarios, su base de datos y sus claves.
 - **Límites:** 160 caracteres por SMS; con á, í, ó, ú o emojis, 70. «Quitar tildes» las cambia al enviar.
 - **Últimos envíos:** quién, cuándo, a qué lista y el texto. Los números no se guardan. «Sin respuesta» significa que se
   perdió la conexión con LabsMobile: mirar su Histórico antes de repetir.
-- Las **bajas** se apuntan en PCO: «SMS Marketing» en No.
+- **Respuestas** (solo administradores): los SMS que contesta la gente, con tres botones. *Baja de SMS* pone «SMS
+  Marketing» en No en PCO; *Baja completa* pasa el perfil a inactivo (sale de grupos y equipos; se puede reactivar) y
+  *Ignorar* borra la respuesta. El token de PCO debe ser de alguien con permiso de Editor en People. Para recibir
+  respuestas hace falta un número virtual de LabsMobile como remitente (`SMS_SENDER`) y pegar en LabsMobile la
+  dirección que sale en esa página: a un remitente con nombre no se le puede contestar.
 
 El remitente con nombre debe estar inscrito en el registro de alias de la CNMC; si no, los operadores lo bloquean.
 

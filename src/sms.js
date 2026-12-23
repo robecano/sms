@@ -160,7 +160,7 @@ async function calcStatus(user, id) {
   if (c.state === 'error') return { state: c.state, error: c.error };
   return {
     state: c.state, real: c.real, list: c.list, campus: c.campus, text: c.text, people: c.phones.length, parts: c.m.parts,
-    sms: c.phones.length * c.m.parts, stats: c.stats, credits: await balance(), optOut: /\bbaja\b/i.test(c.text),
+    sms: c.phones.length * c.m.parts, stats: c.stats, credits: await balance(),
   };
 }
 
@@ -236,4 +236,4 @@ function history(user) {
     : db.prepare(`SELECT ${cols} FROM sms_sends WHERE user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id);
 }
 
-module.exports = { catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, _test: { spanishMobile, pickRecipients } };
+module.exports = { catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };

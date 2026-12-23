@@ -66,10 +66,16 @@ function shell() {
   root.replaceChildren(
     h('header', { class: 'nav' },
       h('div', { class: 'who' }, h('a', { class: 'brand', href: '#sms' }, 'SMS ', h('span', {}, '· Hillsong')),
-        h('nav', { class: 'links' }, link('sms', 'Enviar'), me.is_admin ? link('users', 'Usuarios') : null, me.super ? null : link('password', 'Contraseña'))),
+        h('nav', { class: 'links' }, link('sms', 'Enviar'), me.is_admin ? [link('replies', 'Respuestas'), link('users', 'Usuarios')] : null, me.super ? null : link('password', 'Contraseña'))),
       h('div', { class: 'who' }, h('span', { class: 'email' }, me.email),
         h('button', { class: 'btn btn-ghost', onclick: async () => { await api('/logout', { method: 'POST' }); showLogin(); } }, 'Salir'))),
     main);
+  setPending(me.pending);
+}
+/** Número de respuestas sin gestionar, en el menú */
+function setPending(n) {
+  const a = $('.links a[data-view=replies]');
+  if (a) a.replaceChildren('Respuestas', n ? h('span', { class: 'badge' }, n) : '');
 }
 
 function showPassword() {
@@ -90,13 +96,14 @@ function showPassword() {
 
 const currentView = () => {
   const v = location.hash.slice(1).split('/')[0];
-  return (v === 'users' && me?.is_admin) || (v === 'password' && !me?.super) ? v : 'sms';
+  return ((v === 'users' || v === 'replies') && me?.is_admin) || (v === 'password' && !me?.super) ? v : 'sms';
 };
 function route() {
   if (!me) return;
   const view = currentView();
   for (const a of document.querySelectorAll('.links a')) a.classList.toggle('on', a.dataset.view === view);
   if (view === 'users') return routeUsers();
+  if (view === 'replies') return routeReplies();
   if (view === 'password') return showPassword();
   return routeSms();
 }
