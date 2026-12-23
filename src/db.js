@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { DatabaseSync } = require('node:sqlite');
@@ -42,5 +43,11 @@ CREATE TABLE IF NOT EXISTS sms_sends (
 );
 CREATE INDEX IF NOT EXISTS sms_sends_user ON sms_sends(user_id, created_at);
 `);
+
+// Sin SESSION_SECRET se crea uno al azar y se guarda con los datos: las sesiones siguen abiertas tras cada despliegue
+if (config.sessionSecret.length < 32) {
+  db.prepare("INSERT OR IGNORE INTO settings (key, value) VALUES ('session_secret', ?)").run(crypto.randomBytes(32).toString('hex'));
+  config.sessionSecret = db.prepare("SELECT value FROM settings WHERE key = 'session_secret'").get().value;
+}
 
 module.exports = { db };

@@ -8,8 +8,6 @@
 
    | Variable | Valor |
    |---|---|
-   | `NODE_ENV` | `production` |
-   | `SESSION_SECRET` | 64 caracteres al azar (`openssl rand -hex 32`) |
    | `ADMIN_EMAIL` | el email del administrador |
    | `ADMIN_PASSWORD` | una contraseña larga, solo para esta web |
    | `PCO_APP_ID`, `PCO_SECRET` | token de Planning Center («SMS») |
@@ -17,5 +15,7 @@
 
 5. **Deploy** y comprobar `https://sms.iglesiahillsong.com/healthz` → `{"ok":true}`.
 6. Entrar, pulsar *Calcular* en modo SIMULADO y crear los usuarios.
+
+`NODE_ENV=production` ya va en el Dockerfile, y la clave de las sesiones se crea sola y se guarda en el volumen.
 
 Una sola instancia: los cálculos se guardan en memoria.

@@ -4,11 +4,6 @@ const config = require('./src/config');
 const auth = require('./src/auth');
 const { db } = require('./src/db');
 
-if (config.sessionSecret.length < 32) {
-  console.error('Falta SESSION_SECRET (mínimo 32 caracteres).');
-  process.exit(1);
-}
-
 const app = express();
 if (config.production) app.set('trust proxy', 1);
 app.disable('x-powered-by');
