@@ -314,7 +314,11 @@ test('SMS de principio a fin', async (t) => {
   assert.strictEqual((await calc(admin, { ...msg, campus: '' })).body.stats.asked, 1);
   assert.strictEqual((await admin(`/replies/${web[0].id}/sms-off`, 'POST')).status, 200);
   assert.strictEqual(E.sms, false);
-  for (let i = 0; i < 7; i++) await baja({ phone: 'x' });
+  // Sin JavaScript (formulario normal) y con un origen raro también se guarda
+  const plain = await fetch(`${base}/api/baja`, { method: 'POST', headers: { origin: 'null' }, body: new URLSearchParams({ phone: '600 000 001', comment: '' }) });
+  assert.match(await plain.text(), /Hecho/);
+  assert.ok((await admin('/replies')).body.pending.some((x) => x.phone === '34600000001'));
+  for (let i = 0; i < 100; i++) await baja({ phone: 'x' });
   assert.strictEqual(await baja({ phone: E.phone }), 429);
 
   // El administrador no se puede desactivar ni borrar; desactivar a alguien lo echa al momento

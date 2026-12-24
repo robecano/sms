@@ -4,13 +4,23 @@ const DONE = { sms_off: 'Baja de SMS', inactive: 'Perfil inactivo' };
 const looksLikeOptOut = (t) => /\b(baja|stop|parar|quitar|quitadme|borrar|borradme|eliminar|cancelar|no quiero|no me)\b/i.test(t);
 const showPhone = (p) => (/^34\d{9}$/.test(p) ? p.slice(2).replace(/(\d{3})(\d{3})(\d{3})/, '$1 $2 $3') : `+${p}`);
 
-async function routeReplies() {
-  loading();
+let repliesTimer;
+let repliesShown = '';
+async function routeReplies(refresh) {
+  clearTimeout(repliesTimer);
+  if (!refresh) { repliesShown = ''; loading(); }
+  const again = () => { if (me && currentView() === 'replies') repliesTimer = setTimeout(() => (document.hidden ? again() : routeReplies(true)), 10000); };
   try {
     const data = await api('/replies');
     setPending(data.pending.length);
-    if (currentView() === 'replies') repliesView(data);
+    if (currentView() !== 'replies') return;
+    again();
+    const now = JSON.stringify([data.pending, data.done]);
+    if (now === repliesShown) return;
+    repliesShown = now;
+    repliesView(data);
   } catch (e) {
+    if (refresh) return again();
     main.replaceChildren(h('p', { class: 'note' }, e.message));
   }
 }

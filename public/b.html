@@ -13,7 +13,7 @@
 <div class="card">
 <h1>Dejar de recibir SMS</h1>
 <p class="muted" id="intro">Escribe tu móvil y dejaremos de enviarte SMS de Hillsong España.</p>
-<form class="form" id="form">
+<form class="form" id="form" method="post" action="/api/baja">
 <label>Tu móvil<input name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="600 000 000" maxlength="30" required></label>
 <label>¿Quieres decirnos algo? (opcional)<textarea name="comment" rows="3" maxlength="300"></textarea></label>
 <p class="error" id="error" role="alert" hidden></p>

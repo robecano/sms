@@ -25,6 +25,26 @@ app.post('/api/inbound/:token', (req, res) => {
   replies.receive(req.body);
   res.json({ ok: true });
 });
+// Baja pública: sin sesión, así que no necesita el control de origen (hay navegadores que no lo mandan bien).
+// Funciona también sin JavaScript: entonces responde con una página. El límite es alto porque muchos móviles comparten IP.
+const offLimit = auth.limiter(100, 60 * 60 * 1000);
+app.post('/api/baja', express.urlencoded({ extended: false, limit: '20kb' }), (req, res) => {
+  const page = req.is('application/x-www-form-urlencoded');
+  let status = 200;
+  let error = '';
+  try {
+    if (offLimit.blocked(req.ip)) throw Object.assign(new Error('Demasiadas peticiones. Prueba más tarde.'), { status: 429 });
+    offLimit.hit(req.ip);
+    replies.requestOff(req.body);
+  } catch (err) {
+    status = err.status || 500;
+    error = err.status ? err.message : 'Error interno';
+    console.warn(`Baja rechazada (${status}): ${err.message}`); // sin el número
+  }
+  res.status(status).setHeader('Cache-Control', 'no-store');
+  if (!page) return res.json(error ? { error } : { ok: true });
+  res.type('html').send(`<!doctype html><html lang="es"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dejar de recibir SMS</title><link rel="stylesheet" href="/styles.css"><main class="login"><div class="card"><h1>Dejar de recibir SMS</h1><p>${error ? `${error}. <a href="/b">Volver</a>` : 'Hecho: hemos recibido tu petición. No te enviaremos más SMS a este móvil.'}</p></div></main></html>`);
+});
 // Las peticiones que cambian datos deben venir de la propia web
 app.use('/api', (req, res, next) => {
   res.setHeader('Cache-Control', 'no-store');
@@ -82,13 +102,6 @@ app.post('/api/me/password', auth.requireAuth, (req, res) => {
 
 // Página pública de baja (enlace corto que puede ir en los SMS)
 app.get('/b', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'b.html')));
-const offLimit = auth.limiter(10, 60 * 60 * 1000);
-app.post('/api/baja', (req, res) => {
-  if (offLimit.blocked(req.ip)) throw bad('Demasiadas peticiones. Prueba más tarde.', 429);
-  offLimit.hit(req.ip);
-  replies.requestOff(req.body);
-  res.json({ ok: true });
-});
 
 app.use('/api/users', require('./src/user-routes')());
 app.use('/api/replies', require('./src/reply-routes')());
