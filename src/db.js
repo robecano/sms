@@ -80,6 +80,9 @@ const sendCols = db.prepare('PRAGMA table_info(sms_sends)').all().map((c) => c.n
 if (!sendCols.includes('hidden')) db.exec('ALTER TABLE sms_sends ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
 if (!sendCols.includes('cost')) db.exec('ALTER TABLE sms_sends ADD COLUMN cost REAL');
 
+// phone: solo en las pruebas programadas; se borra con la fila al enviarse
+if (!db.prepare('PRAGMA table_info(sms_scheduled)').all().some((c) => c.name === 'phone')) db.exec("ALTER TABLE sms_scheduled ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+
 // source: 'sms' = contestó al SMS; 'web' = pidió la baja en /b
 if (!db.prepare('PRAGMA table_info(replies)').all().some((c) => c.name === 'source')) db.exec("ALTER TABLE replies ADD COLUMN source TEXT NOT NULL DEFAULT 'sms'");
 

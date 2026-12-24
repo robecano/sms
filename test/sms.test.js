@@ -217,6 +217,20 @@ test('SMS de principio a fin', async (t) => {
   assert.match((await plan())[0].error, /SIMULADO/);
   await admin('/sms/mode', 'PUT', { real: true });
   assert.strictEqual(labs.state.sent.length, count + 2);
+  // Prueba programada: a un solo móvil, una vez, y cuenta como prueba
+  assert.strictEqual((await otro('/sms/test/schedule', 'POST', { text: 'hola', phone: '931234567', at: soon() })).status, 400);
+  assert.strictEqual((await otro('/sms/test/schedule', 'POST', { text: 'hola', phone: '600100200' })).status, 400);
+  assert.strictEqual((await otro('/sms/test/schedule', 'POST', { text: 'hola', phone: '600100200', at: soon() })).status, 200);
+  await sms.runDue();
+  assert.strictEqual(labs.state.sent.length, count + 2);
+  db.exec("DELETE FROM sms_scheduled WHERE status = 'failed'");
+  due();
+  await sms.runDue();
+  await sms.runDue();
+  assert.strictEqual(labs.state.sent.length, count + 3);
+  assert.deepStrictEqual(labs.state.sent.at(-1).recipient, [{ msisdn: '34600100200' }]);
+  assert.strictEqual((await otro('/sms/history')).body[0].kind, 'test');
+  assert.strictEqual((await plan(otro)).length, 0);
   // Borrar del historial no devuelve tope diario
   const { used } = (await ana('/sms')).body;
   const [last] = (await ana('/sms/history')).body;

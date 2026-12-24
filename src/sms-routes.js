@@ -21,6 +21,7 @@ module.exports = function smsRoutes() {
   r.get('/calc/:id', wrap(async (req, res) => res.json(await sms.calcStatus(req.user, req.params.id))));
   r.post('/calc/:id/send', wrap(async (req, res) => res.json(await sms.send(req.user, req.params.id, req.body?.confirm))));
   r.post('/test', wrap(async (req, res) => res.json(await sms.sendTest(req.user, req.body))));
+  r.post('/test/schedule', (req, res) => res.json(sms.scheduleTest(req.user, req.body)));
   r.put('/mode', auth.requireAdmin, (req, res) => (sms.setReal(req.body?.real === true), res.json({ real: sms.isReal() })));
 
   return r;

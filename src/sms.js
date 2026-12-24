@@ -294,12 +294,17 @@ async function sendTest(user, body) {
 
 // ---------- Programar ----------
 
+function futureTime(at) {
+  const when = typeof at === 'string' ? Date.parse(at) : NaN;
+  if (!(when > Date.now())) throw bad('Elige una fecha y hora futuras');
+  if (when > Date.now() + MAX_AHEAD_MS) throw bad('Como mucho, a un año vista');
+  return when;
+}
+
 /** Guarda el envío para más tarde. Los móviles no se guardan: se vuelve a leer la lista a la hora de enviar. */
 function schedule(user, id, { confirm, at } = {}) {
   const c = confirmed(user, id, confirm);
-  const when = typeof at === 'string' ? Date.parse(at) : NaN;
-  if (!(when > Date.now() + 60000)) throw bad('Elige una fecha y hora futuras');
-  if (when > Date.now() + MAX_AHEAD_MS) throw bad('Como mucho, a un año vista');
+  const when = futureTime(at);
   const sms = c.phones.length * c.m.parts;
   if (c.real && sms > user.sms_daily) throw bad(`Superas tu tope diario: ${user.sms_daily} SMS`);
   db.prepare('INSERT INTO sms_scheduled (user_id, user_name, real, list_id, list_name, campus, text, people, parts, send_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
@@ -308,24 +313,36 @@ function schedule(user, id, { confirm, at } = {}) {
   return { ok: true };
 }
 
+/** Prueba programada: el mismo camino que un envío programado, pero a un solo móvil */
+function scheduleTest(user, body) {
+  const { text, m } = readMessage(body);
+  const phone = spanishMobile(body?.phone);
+  if (!phone) throw bad('Escribe un móvil español');
+  const when = futureTime(body?.at);
+  if (db.prepare("SELECT COUNT(*) AS n FROM sms_scheduled WHERE user_id = ? AND phone != '' AND status != 'failed'").get(user.id).n >= TESTS_PER_DAY) throw bad(`Ya tienes ${TESTS_PER_DAY} pruebas programadas`);
+  db.prepare("INSERT INTO sms_scheduled (user_id, user_name, real, list_id, list_name, campus, text, people, parts, send_at, phone) VALUES (?, ?, ?, '', '', '', ?, 1, ?, ?, ?)")
+    .run(user.id, user.name || user.email, isReal() ? 1 : 0, text, m.parts, when, phone);
+  return { ok: true };
+}
+
 async function runOne(row) {
   const fail = (msg) => db.prepare("UPDATE sms_scheduled SET status = 'failed', error = ? WHERE id = ?").run(msg, row.id);
   if (Date.now() > row.send_at + LATE_MS) return fail(row.error || 'La web estaba parada a esa hora');
   try {
-    const { phones } = await readRecipients(row.list_id, row.campus);
+    const { phones } = row.phone ? { phones: [row.phone] } : await readRecipients(row.list_id, row.campus);
     const m = measure(row.text);
     const check = () => {
       // Se mira todo otra vez justo antes: usuario, modo y topes de ahora
       const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(row.user_id);
       if (!user) throw Object.assign(bad('El usuario ya no está activo'), { final: true });
-      if (user.sms_campus && user.sms_campus !== row.campus) throw Object.assign(bad('El usuario ya no puede enviar a esta ciudad'), { final: true });
+      if (!row.phone && user.sms_campus && user.sms_campus !== row.campus) throw Object.assign(bad('El usuario ya no puede enviar a esta ciudad'), { final: true });
       if (!!row.real !== isReal()) throw Object.assign(bad(row.real ? 'La web estaba en modo SIMULADO' : 'Se programó en SIMULADO y la web está en REAL'), { final: true });
       if (phones.length > row.people * 1.2 + 10) throw Object.assign(bad(`La lista ha crecido mucho: ${phones.length} personas en vez de ${row.people}`), { final: true });
-      if (row.real) checkDaily(user, phones.length * m.parts);
+      if (row.real && checkDaily(user, phones.length * m.parts).tests >= TESTS_PER_DAY && row.phone) throw bad(`Ya has hecho ${TESTS_PER_DAY} pruebas hoy`);
     };
     check();
     if (row.real) await checkSpend(null, phones.length * m.parts);
-    await deliver({ id: row.user_id, name: row.user_name }, row.real ? 'real' : 'simulated', { phones, text: row.text, m, list: row.list_name, campus: row.campus, scheduledId: row.id, check });
+    await deliver({ id: row.user_id, name: row.user_name }, row.real ? (row.phone ? 'test' : 'real') : 'simulated', { phones, text: row.text, m, list: row.list_name, campus: row.campus, scheduledId: row.id, check });
   } catch (err) {
     // Si el envío ya había empezado, la fila no existe y el resultado está en el historial
     if (err.final) fail(err.message);
@@ -356,7 +373,7 @@ function startScheduler() {
 const mine = (user) => (user.is_admin ? ['1 = 1', []] : ['user_id = ?', [user.id]]);
 async function scheduled(user) {
   const [where, args] = mine(user);
-  const rows = db.prepare(`SELECT id, user_name, real, list_name, campus, people, parts, text, send_at, status, error FROM sms_scheduled WHERE ${where} ORDER BY send_at`).all(...args);
+  const rows = db.prepare(`SELECT id, user_name, real, phone, list_name, campus, people, parts, text, send_at, status, error FROM sms_scheduled WHERE ${where} ORDER BY send_at`).all(...args);
   return Promise.all(rows.map(async (r) => ({ ...r, cost: (await costOf(r.people * r.parts)).eur })));
 }
 function removeScheduled(user, id) {
@@ -380,4 +397,4 @@ function removeSend(user, id) {
   return { ok: true };
 }
 
-module.exports = { schedule, scheduled, removeScheduled, removeSend, runDue, startScheduler, setPrice, price, catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };
+module.exports = { schedule, scheduleTest, scheduled, removeScheduled, removeSend, runDue, startScheduler, setPrice, price, catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };

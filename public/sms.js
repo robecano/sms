@@ -95,6 +95,23 @@ function smsForm(info, message) {
     });
   };
   const phone = h('input', { type: 'tel', autocomplete: 'tel', placeholder: '600 000 000', value: smsDraft.phone, oninput: (e) => { smsDraft.phone = e.target.value; } });
+  // Programar la prueba: propone dentro de 3 minutos
+  const pad = (n) => String(n).padStart(2, '0');
+  const inMinutes = (n) => { const d = new Date(Date.now() + n * 60000); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+  const testWhen = h('input', { type: 'datetime-local' });
+  const testBox = h('label', { hidden: true }, 'Día y hora de la prueba', testWhen);
+  const testLater = h('input', { type: 'checkbox', onchange: () => {
+    testBox.hidden = !testLater.checked;
+    if (testLater.checked) testWhen.value = inMinutes(3);
+    testButton.textContent = testLater.checked ? 'Programar prueba' : 'Enviar prueba';
+  } });
+  const planTest = (e) => run(e.target, 'Programando la prueba…', async () => {
+    if (!testWhen.value) throw new Error('Pon el día y la hora de la prueba');
+    await api('/sms/test/schedule', { method: 'POST', body: { ...body(), phone: smsDraft.phone, at: new Date(testWhen.value).toISOString() } });
+    toast(info.real ? 'Prueba programada' : 'Prueba programada (simulada: no llegará ningún SMS)');
+    location.hash = '#log';
+  });
+  const testButton = h('button', { class: 'btn btn-ghost', type: 'button', onclick: (e) => (testLater.checked ? planTest(e) : sendTest(e)) }, 'Enviar prueba');
   const sendTest = (e) => run(e.target, 'Enviando la prueba…', async () => {
     const r = await api('/sms/test', { method: 'POST', body: { ...body(), phone: smsDraft.phone } });
     status.textContent = r.real ? 'Prueba aceptada por LabsMobile. Mira el móvil.' : 'Prueba simulada correcta. En este modo no llega ningún SMS.';
@@ -119,7 +136,8 @@ function smsForm(info, message) {
       h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, 'Siguiente: revisar y enviar')),
       h('p', { class: 'small muted' }, 'Aún no se envía nada: primero verás a cuántos llega y cuánto cuesta. El botón de enviar o programar está en ese paso.'),
       h('fieldset', {}, h('legend', {}, 'Probar antes en un móvil'),
-        h('div', { class: 'inline' }, phone, h('button', { class: 'btn btn-ghost', type: 'button', onclick: sendTest }, 'Enviar prueba'))),
+        h('div', { class: 'inline' }, phone, testButton),
+        h('label', { class: 'check' }, testLater, 'Programar la prueba'), testBox),
       err, status),
     me.is_admin ? h('div', { class: 'actions sms-mode' }, h('button', { class: 'btn btn-ghost', onclick: async () => {
       if (!confirm(info.real ? '¿Pasar a SIMULADO? Nadie podrá enviar SMS de verdad y los envíos reales programados no saldrán.' : '¿Pasar a REAL? Los envíos llegarán a la gente y gastarán saldo.')) return;
@@ -217,7 +235,7 @@ function smsPlan(plan) {
   return h('section', { class: 'sms-log' }, h('h2', {}, 'Envíos programados'),
     plan.length ? h('div', { class: 'log' }, plan.map((s) => logItem({
       title: date(s.send_at), state: state(s), bad: !!s.error, text: s.text,
-      details: [smsWhere(s), smsCount(s), s.real ? `${eur(s.cost)} + IVA aprox.` : 'Simulado', s.user_name],
+      details: [s.phone ? `Prueba al ${showPhone(s.phone)}` : smsWhere(s), smsCount(s), s.real ? `${eur(s.cost)} + IVA aprox.` : 'Simulado', s.user_name],
       action: smsDelete(`/sms/scheduled/${s.id}`, s.status === 'failed' ? '¿Borrar este aviso?' : '¿Borrar este envío programado? No saldrá.'),
     }))) : h('p', { class: 'muted' }, 'No hay ninguno.'));
 }
