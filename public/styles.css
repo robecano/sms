@@ -79,3 +79,7 @@ td .pill+.pill,td a+.pill{margin-left:6px}
 .badge{display:inline-block;min-width:18px;padding:0 5px;margin-left:6px;border-radius:999px;background:var(--accent2);color:#fff;font-size:12px;line-height:18px;text-align:center}
 .reply .btn.danger{margin-left:0}.reply .btn{padding:11px 14px}
 #main p:empty,.form p:empty{display:none}
+.log{display:flex;flex-direction:column;border:1px solid var(--line);border-radius:var(--r)}
+.log-item{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)}.log-item:last-child{border-bottom:0}
+.log-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:6px}.log-body p{margin:0}.log-text{white-space:pre-wrap;overflow-wrap:anywhere}
+.log .pill{margin-left:0;white-space:normal}.log .mini{flex:none}

@@ -30,7 +30,7 @@ async function routeLog() {
   loading();
   try {
     const [log, plan] = await Promise.all([api('/sms/history'), api('/sms/scheduled')]);
-    if (currentView() === 'log') main.replaceChildren(h('div', { class: 'editor' }, h('h1', {}, 'Programados e historial'), smsPlan(plan), smsLog(log)));
+    if (currentView() === 'log') main.replaceChildren(h('div', { class: 'editor' }, h('h1', {}, 'Programados e historial'), h('a', { class: 'btn', href: '#sms' }, 'Escribir un SMS'), smsPlan(plan), smsLog(log)));
   } catch (e) {
     main.replaceChildren(h('p', { class: 'note' }, e.message));
   }
@@ -116,7 +116,8 @@ function smsForm(info, message) {
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.optOut, onchange: (e) => { smsDraft.optOut = e.target.checked; count(); } }), `Añadir el enlace de baja («${optOutLine()}», ${optOutLine().length + 1} caracteres)`),
       laterFields(),
       estimate,
-      h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, 'Calcular a cuántos llega y cuánto cuesta')),
+      h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, 'Siguiente: revisar y enviar')),
+      h('p', { class: 'small muted' }, 'Aún no se envía nada: primero verás a cuántos llega y cuánto cuesta. El botón de enviar o programar está en ese paso.'),
       h('fieldset', {}, h('legend', {}, 'Probar antes en un móvil'),
         h('div', { class: 'inline' }, phone, h('button', { class: 'btn btn-ghost', type: 'button', onclick: sendTest }, 'Enviar prueba'))),
       err, status),
@@ -201,25 +202,31 @@ const smsDelete = (path, question) => h('button', { class: 'mini danger', onclic
   routeLog();
 } }, 'Borrar');
 
+/** Una fila que se adapta al ancho: título y estado arriba, texto, detalles y botón */
+const logItem = ({ title, state, bad, text, details, action }) => h('article', { class: 'log-item' },
+  h('div', { class: 'log-body' },
+    h('div', { class: 'reply-head' }, h('strong', {}, title), h('span', { class: `pill ${bad ? 'off' : ''}` }, state)),
+    text ? h('p', { class: 'log-text' }, text) : null,
+    h('p', { class: 'muted small' }, details.filter(Boolean).join(' · '))),
+  action);
+const smsCount = (s) => `${num(s.people * s.parts)} SMS`;
+
 function smsPlan(plan) {
   const state = (s) => (s.status === 'failed' ? `No enviado: ${s.error}` : s.error ? `Se reintentará: ${s.error}` : s.status === 'working' ? 'Preparando' : 'Programado');
+  const date = (ms) => new Date(ms).toLocaleString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   return h('section', { class: 'sms-log' }, h('h2', {}, 'Envíos programados'),
-    plan.length ? h('div', { class: 'tablewrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['', 'Sale el', 'Quién', 'Lista', 'SMS', 'Coste aprox.', 'Estado', 'Mensaje'].map((t) => h('th', { class: t === 'SMS' ? 'num' : null }, t)))),
-      h('tbody', {}, plan.map((s) => h('tr', {},
-        h('td', {}, smsDelete(`/sms/scheduled/${s.id}`, s.status === 'failed' ? '¿Borrar este aviso?' : '¿Borrar este envío programado? No saldrá.')),
-        h('td', {}, new Date(s.send_at).toLocaleString('es-ES', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })), h('td', {}, s.user_name), h('td', {}, smsWhere(s)), h('td', { class: 'num' }, num(s.people * s.parts)),
-        h('td', {}, s.real ? eur(s.cost) : 'Simulado'), h('td', { class: 'wrap' }, state(s)), h('td', { class: 'wrap' }, s.text)))))) : h('p', { class: 'muted' }, 'No hay ninguno.'));
+    plan.length ? h('div', { class: 'log' }, plan.map((s) => logItem({
+      title: date(s.send_at), state: state(s), bad: !!s.error, text: s.text,
+      details: [smsWhere(s), smsCount(s), s.real ? `${eur(s.cost)} + IVA aprox.` : 'Simulado', s.user_name],
+      action: smsDelete(`/sms/scheduled/${s.id}`, s.status === 'failed' ? '¿Borrar este aviso?' : '¿Borrar este envío programado? No saldrá.'),
+    }))) : h('p', { class: 'muted' }, 'No hay ninguno.'));
 }
 
 function smsLog(log) {
   return h('section', { class: 'sms-log' }, h('h2', {}, 'Últimos envíos'),
-    log.length ? h('div', { class: 'tablewrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['', 'Fecha', 'Quién', 'Tipo', 'Lista', 'SMS', 'Coste aprox.', 'Estado', 'Mensaje'].map((t) => h('th', { class: t === 'SMS' ? 'num' : null }, t)))),
-      h('tbody', {}, log.map((s) => h('tr', {},
-        h('td', {}, s.status === 'sending' ? null : smsDelete(`/sms/history/${s.id}`, '¿Borrar este envío del historial? En LabsMobile seguirá constando.')),
-        h('td', {}, fmtDate(s.created_at)), h('td', {}, s.user_name), h('td', {}, SMS_KIND[s.kind]),
-        h('td', {}, smsWhere(s)),
-        h('td', { class: 'num' }, num(s.people * s.parts)), h('td', {}, s.cost == null ? '—' : eur(s.cost)),
-        h('td', { title: s.response }, SMS_STATUS[s.status]), h('td', { class: 'wrap' }, s.text)))))) : h('p', { class: 'muted' }, 'Todavía no hay ninguno.'));
+    log.length ? h('div', { class: 'log' }, log.map((s) => logItem({
+      title: `${SMS_KIND[s.kind]} · ${fmtDate(s.created_at)}`, state: SMS_STATUS[s.status], bad: s.status === 'error' || s.status === 'unknown', text: s.text,
+      details: [s.list_name && smsWhere(s), smsCount(s), s.cost == null ? '' : `${eur(s.cost)} + IVA aprox.`, s.user_name, s.status === 'error' && s.response],
+      action: s.status === 'sending' ? null : smsDelete(`/sms/history/${s.id}`, '¿Borrar este envío del historial? En LabsMobile seguirá constando.'),
+    }))) : h('p', { class: 'muted' }, 'Todavía no hay ninguno.'));
 }
