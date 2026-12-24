@@ -8,7 +8,7 @@ const SMS_STATUS = { accepted: 'Aceptado', error: 'Error', unknown: 'Sin respues
 let smsDraft = { list: '', campus: null, text: '', strip: true, optOut: false, phone: '', later: false, when: '' };
 // El enlace de baja solo se añade si se marca, y se desmarca después de cada envío
 const OPT_OUT_URL = 'is.gd/bajahs'; // lleva a /b
-const optOutLine = () => `Baja: ${OPT_OUT_URL}`;
+const optOutLine = () => OPT_OUT_URL; // ya dice «baja»: no hace falta escribirlo delante
 const smsBody = () => (smsDraft.optOut && smsDraft.text.trim() ? `${smsDraft.text.trim()}\n${optOutLine()}` : smsDraft.text);
 const smsSent = () => Object.assign(smsDraft, { text: '', optOut: false, later: false, when: '' });
 const LATER_HELP = 'A esa hora se vuelve a leer la lista: quien se haya dado de baja no lo recibe.';
