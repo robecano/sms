@@ -282,6 +282,26 @@ test('SMS de principio a fin', async (t) => {
   const end = (await admin('/replies')).body;
   assert.deepStrictEqual([end.pending.length, end.done.map((x) => x.status).sort()], [1, ['inactive', 'sms_off']]);
 
+  // Baja por la web: pública, sin duplicar, y no recibe nada mientras se revisa
+  const baja = (body) => fetch(`${base}/api/baja`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }).then((x) => x.status);
+  assert.match(await (await fetch(`${base}/b`)).text(), /Dejar de recibir SMS/);
+  const E = P[27];
+  E.sms = true;
+  const before = (await calc(admin, msg)).body.people;
+  assert.strictEqual(await baja({ phone: '931234567' }), 400);
+  assert.strictEqual(await baja({ phone: E.phone, comment: 'Gracias' }), 200);
+  assert.strictEqual(await baja({ phone: E.phone }), 200);
+  const web = (await admin('/replies')).body.pending.filter((x) => x.source === 'web');
+  assert.deepStrictEqual(web.map((x) => x.message), ['Gracias']);
+  c = await calc(admin, msg);
+  const inMsg = E.campus === '2' ? 1 : 0;
+  assert.deepStrictEqual([c.body.people, c.body.stats.asked], [before - inMsg, inMsg]);
+  assert.strictEqual((await calc(admin, { ...msg, campus: '' })).body.stats.asked, 1);
+  assert.strictEqual((await admin(`/replies/${web[0].id}/sms-off`, 'POST')).status, 200);
+  assert.strictEqual(E.sms, false);
+  for (let i = 0; i < 7; i++) await baja({ phone: 'x' });
+  assert.strictEqual(await baja({ phone: E.phone }), 429);
+
   // El administrador no se puede desactivar ni borrar; desactivar a alguien lo echa al momento
   const adminId = (await admin('/users')).body.users.find((u) => u.is_admin).id;
   assert.strictEqual((await admin(`/users/${adminId}`, 'PUT', { active: false, campus: 'Madrid' })).body.active, true);

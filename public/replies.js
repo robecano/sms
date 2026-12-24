@@ -26,7 +26,8 @@ function repliesView({ pending, done, inboundPath }) {
         h('tbody', {}, done.map((r) => h('tr', {}, h('td', {}, fmtDate(r.handled_at)), h('td', {}, r.people), h('td', {}, showPhone(r.phone)),
           h('td', {}, DONE[r.status]), h('td', {}, r.handled_by), h('td', { class: 'wrap' }, r.message))))))) : null,
     h('details', { class: 'setup', open: !pending.length && !done.length }, h('summary', {}, 'Cómo recibir respuestas'),
-      h('p', {}, 'Solo se puede responder a un número, no a un remitente con nombre. Hace falta contratar un número virtual en LabsMobile y usarlo como remitente (SMS_SENDER en Coolify).'),
+      h('p', {}, `Gratis: marca «Añadir el enlace de baja» al escribir el SMS, o comparte ${location.host}/b. Las bajas que se pidan allí aparecen aquí, y mientras las revisas esa persona no recibe SMS.`),
+      h('p', {}, 'Con coste: solo se puede responder a un número, no a un remitente con nombre. Hace falta contratar un número virtual en LabsMobile y usarlo como remitente (SMS_SENDER en Coolify).'),
       h('p', {}, 'En LabsMobile → Configuración API, pega esta dirección en «URL de recepción de mensajes». Es secreta: no la compartas.'),
       h('div', { class: 'creds' }, url),
       h('button', { class: 'btn btn-ghost', onclick: async () => { try { await navigator.clipboard.writeText(url); toast('Copiada'); } catch { toast('No se pudo copiar: selecciónala a mano'); } } }, 'Copiar dirección'))));
@@ -70,6 +71,6 @@ function replyCard(r) {
   }, (ex) => who.replaceChildren(h('span', { class: 'error' }, ex.message)));
 
   return h('article', { class: 'card reply' },
-    h('div', { class: 'reply-head' }, h('strong', {}, showPhone(r.phone)), h('span', { class: 'muted small' }, fmtDate(r.created_at)), looksLikeOptOut(r.message) ? h('span', { class: 'pill off' }, 'parece una baja') : null),
-    h('p', { class: 'reply-text' }, r.message || '(vacío)'), who, err, h('div', { class: 'actions' }, off, full, skip));
+    h('div', { class: 'reply-head' }, h('strong', {}, showPhone(r.phone)), h('span', { class: 'muted small' }, fmtDate(r.created_at)), r.source === 'web' ? h('span', { class: 'pill off' }, 'baja pedida en la web') : looksLikeOptOut(r.message) ? h('span', { class: 'pill off' }, 'parece una baja') : null),
+    h('p', { class: 'reply-text' }, r.message || (r.source === 'web' ? 'Quiere dejar de recibir SMS.' : '(vacío)')), who, err, h('div', { class: 'actions' }, off, full, skip));
 }

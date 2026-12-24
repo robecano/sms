@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Dejar de recibir SMS · Hillsong España</title>
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<main class="login">
+<div class="card">
+<h1>Dejar de recibir SMS</h1>
+<p class="muted" id="intro">Escribe tu móvil y dejaremos de enviarte SMS de Hillsong España.</p>
+<form class="form" id="form">
+<label>Tu móvil<input name="phone" type="tel" autocomplete="tel" inputmode="tel" placeholder="600 000 000" maxlength="30" required></label>
+<label>¿Quieres decirnos algo? (opcional)<textarea name="comment" rows="3" maxlength="300"></textarea></label>
+<p class="error" id="error" role="alert" hidden></p>
+<button class="btn" type="submit">Darme de baja</button>
+<p class="muted small">Usaremos estos datos solo para gestionar tu baja.</p>
+</form>
+<p id="done" role="status" hidden>Hecho: hemos recibido tu petición. No te enviaremos más SMS a este móvil.</p>
+</div>
+</main>
+<script src="/b.js"></script>
+</body>
+</html>

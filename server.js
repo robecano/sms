@@ -80,6 +80,16 @@ app.post('/api/me/password', auth.requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+// Página pública de baja (enlace corto que puede ir en los SMS)
+app.get('/b', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'b.html')));
+const offLimit = auth.limiter(10, 60 * 60 * 1000);
+app.post('/api/baja', (req, res) => {
+  if (offLimit.blocked(req.ip)) throw bad('Demasiadas peticiones. Prueba más tarde.', 429);
+  offLimit.hit(req.ip);
+  replies.requestOff(req.body);
+  res.json({ ok: true });
+});
+
 app.use('/api/users', require('./src/user-routes')());
 app.use('/api/replies', require('./src/reply-routes')());
 app.use('/api/sms', require('./src/sms-routes')());

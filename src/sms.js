@@ -165,7 +165,11 @@ setInterval(() => {
 /** Lee la lista ahora mismo y devuelve a quién le llega */
 async function readRecipients(listId, campus) {
   const res = await getAll(`/people/v2/lists/${listId}/people`, { include: 'phone_numbers,field_data,primary_campus' });
-  const { phones, stats } = pickRecipients(res, campus, config.smsConsentField);
+  const { phones: allowed, stats } = pickRecipients(res, campus, config.smsConsentField);
+  // Quien ha pedido la baja en la web no recibe nada mientras se revisa
+  const asked = new Set(db.prepare("SELECT phone FROM replies WHERE source = 'web' AND status = 'new'").all().map((r) => r.phone));
+  const phones = allowed.filter((p) => !asked.has(p));
+  stats.asked = allowed.length - phones.length;
   if (!phones.length) throw bad('Nadie de esta selección tiene permiso y móvil español');
   if (phones.length > MAX_PEOPLE) throw bad(`Son más de ${MAX_PEOPLE} personas. Elige una ciudad o una lista más pequeña.`);
   return { phones, stats };

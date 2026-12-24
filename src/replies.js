@@ -24,10 +24,21 @@ function receive(body) {
   db.prepare('INSERT OR IGNORE INTO replies (phone, message, dedupe) VALUES (?, ?, ?)').run(phone, message, key);
 }
 
+/** Baja pedida en la página pública. Una por móvil: si repite, se actualiza. No dice si el móvil existe. */
+const MAX_WEB = 1000;
+function requestOff(body) {
+  const phone = spanishMobile(body?.phone);
+  if (!phone) throw bad('Escribe un móvil español, por ejemplo 600 000 000');
+  const message = String(body?.comment ?? '').trim().slice(0, 300);
+  if (db.prepare("UPDATE replies SET message = CASE WHEN ? = '' THEN message ELSE ? END WHERE phone = ? AND source = 'web' AND status = 'new'").run(message, message, phone).changes) return;
+  if (db.prepare("SELECT COUNT(*) AS n FROM replies WHERE source = 'web' AND status = 'new'").get().n >= MAX_WEB) throw bad('Ahora no se puede. Prueba más tarde.', 503);
+  db.prepare("INSERT INTO replies (phone, message, dedupe, source) VALUES (?, ?, ?, 'web')").run(phone, message, crypto.randomUUID());
+}
+
 const pending = () => db.prepare("SELECT COUNT(*) AS n FROM replies WHERE status = 'new'").get().n;
 const list = () => ({
-  pending: db.prepare("SELECT id, phone, message, created_at FROM replies WHERE status = 'new' ORDER BY id DESC LIMIT 200").all(),
-  done: db.prepare("SELECT id, phone, message, created_at, status, people, handled_by, handled_at FROM replies WHERE status != 'new' ORDER BY handled_at DESC, id DESC LIMIT 100").all(),
+  pending: db.prepare("SELECT id, phone, message, source, created_at FROM replies WHERE status = 'new' ORDER BY id DESC LIMIT 200").all(),
+  done: db.prepare("SELECT id, phone, message, source, created_at, status, people, handled_by, handled_at FROM replies WHERE status != 'new' ORDER BY handled_at DESC, id DESC LIMIT 100").all(),
   inboundPath: `/api/inbound/${inboundToken()}`,
 });
 function read(id) {
@@ -110,4 +121,4 @@ function ignore(id) {
   db.prepare("DELETE FROM replies WHERE id = ? AND status = 'new'").run(Number(id));
 }
 
-module.exports = { inboundToken, validToken, receive, pending, list, peopleOf, smsOff, inactivate, ignore };
+module.exports = { inboundToken, validToken, receive, requestOff, pending, list, peopleOf, smsOff, inactivate, ignore };

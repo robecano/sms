@@ -7,7 +7,11 @@ const fmtWhen = (ms) => new Date(ms).toLocaleString('es-ES', { weekday: 'long', 
 const loadSms = () => Promise.all([api('/sms'), api('/sms/history'), api('/sms/scheduled')]);
 const SMS_KIND = { real: 'Envío', test: 'Prueba', simulated: 'Simulado' };
 const SMS_STATUS = { accepted: 'Aceptado', error: 'Error', unknown: 'Sin respuesta', sending: 'Enviando' };
-let smsDraft = { list: '', campus: null, text: '', strip: true, phone: '' };
+let smsDraft = { list: '', campus: null, text: '', strip: true, optOut: false, phone: '' };
+// El enlace de baja solo se añade si se marca, y se desmarca después de cada envío
+const optOutLine = () => `Baja: ${location.host}/b`;
+const smsBody = () => (smsDraft.optOut && smsDraft.text.trim() ? `${smsDraft.text.trim()}\n${optOutLine()}` : smsDraft.text);
+const smsSent = () => { smsDraft.text = ''; smsDraft.optOut = false; };
 
 async function routeSms() {
   loading();
@@ -33,7 +37,7 @@ function smsForm(info, log, plan, message) {
   const counter = h('span', { class: 'small', 'aria-live': 'polite' });
   const estimate = h('p', { class: 'small muted', 'aria-live': 'polite' });
   const count = () => {
-    const t = smsText.clean(smsDraft.text, smsDraft.strip);
+    const t = smsText.clean(smsBody(), smsDraft.strip);
     const m = smsText.measure(t);
     counter.textContent = t ? `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${m.unicode ? ' (con tildes o emojis)' : ''}` : 'Aún no hay mensaje.';
     const list = info.lists.find((l) => l.id === smsDraft.list);
@@ -52,7 +56,7 @@ function smsForm(info, log, plan, message) {
       err.hidden = false;
     } finally { controls.forEach((c) => { c.disabled = false; }); }
   };
-  const body = () => ({ text: smsDraft.text, stripAccents: smsDraft.strip });
+  const body = () => ({ text: smsBody(), stripAccents: smsDraft.strip });
 
   const calc = (e) => {
     e.preventDefault();
@@ -86,6 +90,7 @@ function smsForm(info, log, plan, message) {
           info.campuses.map((c) => h('option', { value: c, selected: c === smsDraft.campus }, c))))),
       h('label', {}, 'Mensaje', h('textarea', { rows: 6, maxlength: 2000, required: true, value: smsDraft.text, oninput: (e) => { smsDraft.text = e.target.value; count(); } }), counter),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.strip, onchange: (e) => { smsDraft.strip = e.target.checked; count(); } }), 'Quitar tildes (caben 160 caracteres en vez de 70)'),
+      h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.optOut, onchange: (e) => { smsDraft.optOut = e.target.checked; count(); } }), `Añadir el enlace de baja («${optOutLine()}», ${optOutLine().length + 1} caracteres)`),
       estimate,
       h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, 'Calcular a cuántos llega y cuánto cuesta')),
       h('fieldset', {}, h('legend', {}, 'Probar antes en un móvil'),
@@ -133,7 +138,7 @@ function smsReview(id, c) {
         cancel.disabled = false;
         return refresh();
       }
-      smsDraft.text = '';
+      smsSent();
       return back(`Programado para el ${fmtWhen(at.getTime())}.${c.real ? '' : ' Será una simulación: no llegará ningún SMS.'}`);
     }
     go.textContent = 'Enviando…';
@@ -148,7 +153,7 @@ function smsReview(id, c) {
       cancel.disabled = false;
       return;
     }
-    if (r.real) smsDraft.text = '';
+    if (r.real) smsSent();
     await back(r.real ? `LabsMobile ha aceptado el envío a ${num(r.people)} personas.` : `Simulación correcta para ${num(r.people)} personas. No se ha enviado ningún SMS.`);
   } }, label());
   const cancel = h('button', { class: 'btn btn-ghost', onclick: () => back() }, 'Volver');
@@ -159,7 +164,7 @@ function smsReview(id, c) {
       h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {},
         row('Lista', c.list), row('Ciudad', c.campus || 'Todas'), row('Lo recibirán', `${num(c.people)} de ${num(s.total)} personas`),
         row('SMS', `${num(c.sms)} (${c.parts} por persona)`), row('Coste aproximado', `${eur(c.cost.eur)} + IVA (${num(c.cost.credits)} créditos)`), row('Saldo', c.credits === null ? 'No disponible' : `${num(c.credits)} créditos${c.credits < c.cost.credits ? `: faltan ${num(c.cost.credits - c.credits)}` : ''}`),
-        row('Fuera', `${num(s.otherCampus)} de otra ciudad, ${num(s.noConsent)} sin permiso, ${num(s.noMobile)} sin móvil español, ${num(s.children)} menores, ${num(s.inactive)} inactivos, ${num(s.repeated)} repetidos`)))),
+        row('Fuera', `${num(s.otherCampus)} de otra ciudad, ${num(s.noConsent)} sin permiso, ${num(s.noMobile)} sin móvil español, ${num(s.children)} menores, ${num(s.inactive)} inactivos, ${num(s.repeated)} repetidos${s.asked ? `, ${num(s.asked)} con la baja pedida` : ''}`)))),
       h('div', { class: 'creds' }, c.text),
       h('label', { class: 'check' }, later, 'Programar para otro día u hora'), whenBox,
       c.real ? h('label', {}, `Para confirmar, escribe el número de personas: ${c.people}`, typed) : null,
