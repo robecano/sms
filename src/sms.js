@@ -11,6 +11,9 @@ const MAX_PEOPLE = 10000;      // límite de LabsMobile por petición
 const MAX_PARTS = 3;
 const TESTS_PER_DAY = 10;
 const CALC_MINUTES = 15;
+const RETRY_MS = 10 * 60000;   // un programado que falla antes de enviar se reintenta a los 10 minutos…
+const LATE_MS = 60 * 60000;    // …y pasada una hora de su hora ya no sale
+const MAX_AHEAD_MS = 366 * 86400000;
 
 // ---------- Modo: SIMULADO hasta que un administrador lo cambie ----------
 
@@ -40,6 +43,37 @@ async function balance() {
   } catch {
     return null;
   }
+}
+
+// ---------- Coste aproximado: SMS × créditos por SMS a España × precio del crédito ----------
+
+const DEFAULT_PRICE = 0.045; // € sin IVA; cambia según el pack que se compre
+const price = () => Number(db.prepare("SELECT value FROM settings WHERE key = 'credit_eur'").get()?.value) || DEFAULT_PRICE;
+function setPrice(value) {
+  const n = Number(value);
+  if (!(n > 0 && n <= 1)) throw bad('Escribe un precio entre 0,001 y 1 €');
+  db.prepare("INSERT INTO settings (key, value) VALUES ('credit_eur', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(String(n));
+}
+let rateCache = null;
+/** Créditos por SMS a España según LabsMobile (un día en memoria). Si no se puede saber, 1. */
+async function rate() {
+  if (rateCache && Date.now() - rateCache.at < 86400000) return rateCache.value;
+  try {
+    const { status, body } = await labs('/json/prices', { countries: ['ES'], format: 'JSON' });
+    const flat = [body, ...Object.values(body || {})].flatMap((x) => (Array.isArray(x) ? x : [x, ...(x && typeof x === 'object' ? Object.values(x) : [])]));
+    const value = Number((body?.ES || flat.find((x) => x?.isocode === 'ES'))?.credits);
+    if (status === 200 && value > 0) {
+      rateCache = { at: Date.now(), value };
+      return value;
+    }
+  } catch { /* se usa 1 */ }
+  return 1;
+}
+const round = (n) => Math.round(n * 100) / 100;
+/** { credits, eur } de un número de SMS */
+async function costOf(sms) {
+  const credits = round(sms * await rate());
+  return { credits, eur: round(credits * price()) };
 }
 
 // ---------- Listas y ciudades de Planning Center ----------
@@ -111,10 +145,10 @@ function readMessage(body) {
 
 /** Lo que se ve al abrir la sección */
 async function overview(user) {
-  const [{ lists, campuses }, credits] = await Promise.all([catalog(), balance()]);
+  const [{ lists, campuses }, credits, perSms] = await Promise.all([catalog(), balance(), rate()]);
   return {
     configured: configured(), real: isReal(), credits,
-    daily: user.sms_daily, used: usage(user.id).sms,
+    rate: perSms, price: price(), daily: user.sms_daily, used: usage(user.id).sms,
     lists,
     campuses: user.sms_campus ? [user.sms_campus] : [...campuses, NO_CAMPUS],
     allCampuses: !user.sms_campus,
@@ -128,24 +162,29 @@ setInterval(() => {
   for (const [id, c] of calcs) if (c.at + CALC_MINUTES * 60000 < Date.now()) calcs.delete(id);
 }, 60000).unref();
 
+/** Lee la lista ahora mismo y devuelve a quién le llega */
+async function readRecipients(listId, campus) {
+  const res = await getAll(`/people/v2/lists/${listId}/people`, { include: 'phone_numbers,field_data,primary_campus' });
+  const { phones, stats } = pickRecipients(res, campus, config.smsConsentField);
+  if (!phones.length) throw bad('Nadie de esta selección tiene permiso y móvil español');
+  if (phones.length > MAX_PEOPLE) throw bad(`Son más de ${MAX_PEOPLE} personas. Elige una ciudad o una lista más pequeña.`);
+  return { phones, stats };
+}
+const pcoError = (err) => (err.status && err.message ? err.message : 'No se pudo leer Planning Center. Prueba otra vez.');
+
 async function startCalc(user, body) {
   const { text, m } = readMessage(body);
   const list = (await catalog()).lists.find((l) => l.id === String(body?.list || ''));
   if (!list) throw bad('Elige una lista');
-    if (!user.sms_campus && typeof body?.campus !== 'string') throw bad('Elige una ciudad');
+  if (!user.sms_campus && typeof body?.campus !== 'string') throw bad('Elige una ciudad');
   const campus = user.sms_campus || body.campus; // vacío = todas
   if ([...calcs.values()].some((c) => c.userId === user.id && c.state === 'working')) throw bad('Ya hay un cálculo en marcha. Espera a que termine.', 409);
   const id = crypto.randomUUID();
-  const calc = { userId: user.id, at: Date.now(), state: 'working', list: list.name, campus, text, m, real: isReal() };
+  const calc = { userId: user.id, at: Date.now(), state: 'working', listId: list.id, list: list.name, campus, text, m, real: isReal() };
   calcs.set(id, calc);
-  getAll(`/people/v2/lists/${list.id}/people`, { include: 'phone_numbers,field_data,primary_campus' })
-    .then((res) => {
-      const { phones, stats } = pickRecipients(res, campus, config.smsConsentField);
-      if (!phones.length) throw bad('Nadie de esta selección tiene permiso y móvil español');
-      if (phones.length > MAX_PEOPLE) throw bad(`Son más de ${MAX_PEOPLE} personas. Elige una ciudad o una lista más pequeña.`);
-      Object.assign(calc, { state: 'ready', at: Date.now(), phones, stats });
-    })
-    .catch((err) => Object.assign(calc, { state: 'error', at: Date.now(), error: err.status && err.message ? err.message : 'No se pudo leer Planning Center. Prueba otra vez.' }));
+  readRecipients(list.id, campus)
+    .then((found) => Object.assign(calc, { state: 'ready', at: Date.now(), ...found }))
+    .catch((err) => Object.assign(calc, { state: 'error', at: Date.now(), error: pcoError(err) }));
   return { id };
 }
 
@@ -160,7 +199,7 @@ async function calcStatus(user, id) {
   if (c.state === 'error') return { state: c.state, error: c.error };
   return {
     state: c.state, real: c.real, list: c.list, campus: c.campus, text: c.text, people: c.phones.length, parts: c.m.parts,
-    sms: c.phones.length * c.m.parts, stats: c.stats, credits: await balance(),
+    sms: c.phones.length * c.m.parts, stats: c.stats, credits: await balance(), cost: await costOf(c.phones.length * c.m.parts),
   };
 }
 
@@ -169,7 +208,8 @@ async function calcStatus(user, id) {
 async function checkSpend(user, sms) {
   const credits = await balance();
   if (credits === null) throw bad('No se puede comprobar el saldo de LabsMobile. Prueba más tarde.', 503);
-  if (credits < sms) throw bad(`Falta saldo en LabsMobile: hacen falta ${sms} créditos y hay ${credits}`);
+  const need = (await costOf(sms)).credits;
+  if (credits < need) throw bad(`Falta saldo en LabsMobile: hacen falta ${need} créditos y hay ${credits}`);
 }
 /** Sin `await` entre esto y guardar el envío: dos a la vez no pueden pasarse del tope */
 function checkDaily(user, sms) {
@@ -178,9 +218,22 @@ function checkDaily(user, sms) {
   return used;
 }
 
-async function deliver(user, kind, { phones, text, m, list = '', campus = '' }) {
-  const { lastInsertRowid } = db.prepare("INSERT INTO sms_sends (user_id, user_name, kind, list_name, campus, people, parts, text, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'sending')")
-    .run(user.id, user.name || user.email, kind, list, campus, phones.length, m.parts, text);
+async function deliver(user, kind, { phones, text, m, list = '', campus = '', scheduledId, check }) {
+  const cost = kind === 'simulated' ? null : (await costOf(phones.length * m.parts)).eur;
+  // Sin `await` desde aquí hasta guardar: el tope se mira y el envío se anota de una vez
+  check?.();
+  let lastInsertRowid;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    // Un programado sale una sola vez: solo envía quien consigue borrar su fila
+    if (scheduledId && !db.prepare("DELETE FROM sms_scheduled WHERE id = ? AND status = 'working'").run(scheduledId).changes) throw bad('Este envío programado ya no existe');
+    ({ lastInsertRowid } = db.prepare("INSERT INTO sms_sends (user_id, user_name, kind, list_name, campus, people, parts, text, cost, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending')")
+      .run(user.id, user.name || user.email, kind, list, campus, phones.length, m.parts, text, cost));
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
   const finish = (status, ref, response) => db.prepare('UPDATE sms_sends SET status = ?, ref = ?, response = ? WHERE id = ?').run(status, String(ref || ''), String(response || '').slice(0, 300), lastInsertRowid);
   const body = { message: text, recipient: phones.map((msisdn) => ({ msisdn })), label: 'planning-center' };
   if (config.smsSender) body.tpoa = config.smsSender;
@@ -202,18 +255,25 @@ async function deliver(user, kind, { phones, text, m, list = '', campus = '' }) 
   return { real: kind !== 'simulated', people: phones.length };
 }
 
-async function send(user, id, confirm) {
+/** El cálculo listo para enviar o programar, con el número de personas confirmado si es real */
+function confirmed(user, id, confirm) {
   const c = getCalc(user, id);
   if (c.state !== 'ready') throw bad('El cálculo aún no ha terminado');
   if (c.real !== isReal() || (user.sms_campus && user.sms_campus !== c.campus)) throw bad('Algo ha cambiado desde el cálculo. Calcula otra vez.');
+  if (c.real && Number(confirm) !== c.phones.length) throw bad('Escribe el número de personas para confirmar');
+  return c;
+}
+
+async function send(user, id, confirm) {
+  const c = confirmed(user, id, confirm);
+  const check = c.real ? () => checkDaily(user, c.phones.length * c.m.parts) : undefined;
   if (c.real) {
-    if (Number(confirm) !== c.phones.length) throw bad('Escribe el número de personas para confirmar');
     await checkSpend(user, c.phones.length * c.m.parts);
     getCalc(user, id); // por si se ha enviado mientras se miraba el saldo
-    checkDaily(user, c.phones.length * c.m.parts);
+    check();
   }
   calcs.delete(String(id)); // un cálculo solo sirve para un envío
-  return deliver(user, c.real ? 'real' : 'simulated', c);
+  return deliver(user, c.real ? 'real' : 'simulated', { ...c, check });
 }
 
 async function sendTest(user, body) {
@@ -221,19 +281,99 @@ async function sendTest(user, body) {
   const phone = spanishMobile(body?.phone);
   if (!phone) throw bad('Escribe un móvil español');
   const real = isReal();
-  if (real) {
-    await checkSpend(user, m.parts);
+  if (real) await checkSpend(user, m.parts);
+  const check = real ? () => {
     if (checkDaily(user, m.parts).tests >= TESTS_PER_DAY) throw bad(`Ya has hecho ${TESTS_PER_DAY} pruebas hoy`);
+  } : undefined;
+  return deliver(user, real ? 'test' : 'simulated', { phones: [phone], text, m, check });
+}
+
+// ---------- Programar ----------
+
+/** Guarda el envío para más tarde. Los móviles no se guardan: se vuelve a leer la lista a la hora de enviar. */
+function schedule(user, id, { confirm, at } = {}) {
+  const c = confirmed(user, id, confirm);
+  const when = typeof at === 'string' ? Date.parse(at) : NaN;
+  if (!(when > Date.now() + 60000)) throw bad('Elige una fecha y hora futuras');
+  if (when > Date.now() + MAX_AHEAD_MS) throw bad('Como mucho, a un año vista');
+  const sms = c.phones.length * c.m.parts;
+  if (c.real && sms > user.sms_daily) throw bad(`Superas tu tope diario: ${user.sms_daily} SMS`);
+  db.prepare('INSERT INTO sms_scheduled (user_id, user_name, real, list_id, list_name, campus, text, people, parts, send_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(user.id, user.name || user.email, c.real ? 1 : 0, c.listId, c.list, c.campus, c.text, c.phones.length, c.m.parts, when);
+  calcs.delete(String(id));
+  return { ok: true };
+}
+
+async function runOne(row) {
+  const fail = (msg) => db.prepare("UPDATE sms_scheduled SET status = 'failed', error = ? WHERE id = ?").run(msg, row.id);
+  if (Date.now() > row.send_at + LATE_MS) return fail(row.error || 'La web estaba parada a esa hora');
+  try {
+    const { phones } = await readRecipients(row.list_id, row.campus);
+    const m = measure(row.text);
+    const check = () => {
+      // Se mira todo otra vez justo antes: usuario, modo y topes de ahora
+      const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(row.user_id);
+      if (!user) throw Object.assign(bad('El usuario ya no está activo'), { final: true });
+      if (user.sms_campus && user.sms_campus !== row.campus) throw Object.assign(bad('El usuario ya no puede enviar a esta ciudad'), { final: true });
+      if (!!row.real !== isReal()) throw Object.assign(bad(row.real ? 'La web estaba en modo SIMULADO' : 'Se programó en SIMULADO y la web está en REAL'), { final: true });
+      if (phones.length > row.people * 1.2 + 10) throw Object.assign(bad(`La lista ha crecido mucho: ${phones.length} personas en vez de ${row.people}`), { final: true });
+      if (row.real) checkDaily(user, phones.length * m.parts);
+    };
+    check();
+    if (row.real) await checkSpend(null, phones.length * m.parts);
+    await deliver({ id: row.user_id, name: row.user_name }, row.real ? 'real' : 'simulated', { phones, text: row.text, m, list: row.list_name, campus: row.campus, scheduledId: row.id, check });
+  } catch (err) {
+    // Si el envío ya había empezado, la fila no existe y el resultado está en el historial
+    if (err.final) fail(err.message);
+    else db.prepare('UPDATE sms_scheduled SET error = ? WHERE id = ?').run(pcoError(err), row.id);
   }
-  return deliver(user, real ? 'test' : 'simulated', { phones: [phone], text, m });
+}
+
+/** Envía lo que ya toca. Quien reclama la fila la tiene 10 minutos; si no llega a enviar, se reintenta. */
+async function runDue() {
+  for (;;) {
+    const now = Date.now();
+    const row = db.prepare(`UPDATE sms_scheduled SET status = 'working', claimed_at = ? WHERE id = (
+      SELECT id FROM sms_scheduled WHERE send_at <= ? AND (status = 'pending' OR (status = 'working' AND claimed_at < ?)) ORDER BY send_at LIMIT 1) RETURNING *`).get(now, now, now - RETRY_MS);
+    if (!row) return;
+    await runOne(row);
+  }
+}
+let running = false;
+function startScheduler() {
+  setInterval(() => {
+    if (running) return;
+    running = true;
+    runDue().catch((err) => console.error('Programados:', err.message)).finally(() => { running = false; });
+  }, 20000).unref();
+}
+
+/** Los admins ven todos; los demás, los suyos */
+const mine = (user) => (user.is_admin ? ['1 = 1', []] : ['user_id = ?', [user.id]]);
+async function scheduled(user) {
+  const [where, args] = mine(user);
+  const rows = db.prepare(`SELECT id, user_name, real, list_name, campus, people, parts, text, send_at, status, error FROM sms_scheduled WHERE ${where} ORDER BY send_at`).all(...args);
+  return Promise.all(rows.map(async (r) => ({ ...r, cost: (await costOf(r.people * r.parts)).eur })));
+}
+function removeScheduled(user, id) {
+  const [where, args] = mine(user);
+  if (!db.prepare(`DELETE FROM sms_scheduled WHERE id = ? AND ${where}`).run(Number(id), ...args).changes) throw bad('Ya no está programado: puede que se haya enviado. Míralo en «Últimos envíos».', 404);
+  return { ok: true };
 }
 
 /** Últimos envíos: los admins ven todos; los demás, los suyos */
 function history(user) {
-  const cols = 'id, user_name, kind, list_name, campus, people, parts, text, status, response, created_at';
+  const cols = 'id, user_name, kind, list_name, campus, people, parts, text, status, response, cost, created_at';
   return user.is_admin
-    ? db.prepare(`SELECT ${cols} FROM sms_sends ORDER BY id DESC LIMIT 100`).all()
-    : db.prepare(`SELECT ${cols} FROM sms_sends WHERE user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id);
+    ? db.prepare(`SELECT ${cols} FROM sms_sends WHERE hidden = 0 ORDER BY id DESC LIMIT 100`).all()
+    : db.prepare(`SELECT ${cols} FROM sms_sends WHERE hidden = 0 AND user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id);
 }
 
-module.exports = { catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };
+/** Quita el envío del historial y borra su texto. Los números siguen contando para el tope diario. */
+function removeSend(user, id) {
+  const [where, args] = mine(user);
+  if (!db.prepare(`UPDATE sms_sends SET hidden = 1, text = '', list_name = '', response = '' WHERE id = ? AND hidden = 0 AND status != 'sending' AND ${where}`).run(Number(id), ...args).changes) throw bad('No se puede borrar: ya no existe o se está enviando', 404);
+  return { ok: true };
+}
+
+module.exports = { schedule, scheduled, removeScheduled, removeSend, runDue, startScheduler, setPrice, price, catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };

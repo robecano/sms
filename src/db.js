@@ -43,6 +43,24 @@ CREATE TABLE IF NOT EXISTS sms_sends (
 );
 CREATE INDEX IF NOT EXISTS sms_sends_user ON sms_sends(user_id, created_at);
 
+-- Envíos programados. A quién le llega se calcula a la hora de enviar. La fila se borra al empezar el envío.
+CREATE TABLE IF NOT EXISTS sms_scheduled (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  user_name TEXT NOT NULL,
+  real INTEGER NOT NULL,
+  list_id TEXT NOT NULL,
+  list_name TEXT NOT NULL,
+  campus TEXT NOT NULL,
+  text TEXT NOT NULL,
+  people INTEGER NOT NULL,
+  parts INTEGER NOT NULL,
+  send_at INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','working','failed')),
+  claimed_at INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT ''
+);
+
 -- SMS recibidos. Los ignorados se borran; los demás quedan como registro de la baja.
 CREATE TABLE IF NOT EXISTS replies (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -56,6 +74,11 @@ CREATE TABLE IF NOT EXISTS replies (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 `);
+
+// Columnas añadidas después: hidden = borrado del historial (la fila sigue contando para el tope diario)
+const sendCols = db.prepare('PRAGMA table_info(sms_sends)').all().map((c) => c.name);
+if (!sendCols.includes('hidden')) db.exec('ALTER TABLE sms_sends ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
+if (!sendCols.includes('cost')) db.exec('ALTER TABLE sms_sends ADD COLUMN cost REAL');
 
 // Sin SESSION_SECRET se crea uno al azar y se guarda con los datos: las sesiones siguen abiertas tras cada despliegue
 if (config.sessionSecret.length < 32) {

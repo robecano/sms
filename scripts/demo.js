@@ -17,6 +17,7 @@ const { createFakeLabs } = require('../test/fake-labs');
   config.labs.base = await createFakeLabs().listen();
   const { app } = require('../server');
   require('../src/db').db.prepare("INSERT INTO users (email, name, password_hash, sms_campus) VALUES ('sara@demo.es', 'Sara Gil', ?, 'Barcelona')").run(require('../src/auth').hashPassword('demodemo'));
+  require('../src/sms').startScheduler();
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, () => console.log(`Demo en http://localhost:${port}`));
 })();

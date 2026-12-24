@@ -12,6 +12,11 @@ module.exports = function smsRoutes() {
 
   r.get('/', wrap(async (req, res) => res.json(await sms.overview(req.user))));
   r.get('/history', (req, res) => res.json(sms.history(req.user)));
+  r.delete('/history/:id', (req, res) => res.json(sms.removeSend(req.user, req.params.id)));
+  r.get('/scheduled', wrap(async (req, res) => res.json(await sms.scheduled(req.user))));
+  r.delete('/scheduled/:id', (req, res) => res.json(sms.removeScheduled(req.user, req.params.id)));
+  r.post('/calc/:id/schedule', (req, res) => res.json(sms.schedule(req.user, req.params.id, req.body)));
+  r.put('/price', auth.requireAdmin, (req, res) => (sms.setPrice(req.body?.eur), res.json({ price: sms.price() })));
   r.post('/calc', wrap(async (req, res) => res.json(await sms.startCalc(req.user, req.body))));
   r.get('/calc/:id', wrap(async (req, res) => res.json(await sms.calcStatus(req.user, req.params.id))));
   r.post('/calc/:id/send', wrap(async (req, res) => res.json(await sms.send(req.user, req.params.id, req.body?.confirm))));

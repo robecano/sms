@@ -103,5 +103,6 @@ for (const [value, name] of [[config.adminEmail, 'ADMIN_EMAIL'], [config.adminPa
   if (!value) console.warn(`Falta ${name}`);
 }
 
+if (require.main === module) require('./src/sms').startScheduler();
 if (require.main === module) app.listen(config.port, () => console.log(`SMS en http://localhost:${config.port}`));
 module.exports = { app };

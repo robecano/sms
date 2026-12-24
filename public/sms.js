@@ -2,6 +2,9 @@
 // Usa h(), api(), main, me… de app.js y smsText de text.js.
 
 const num = (n) => Number(n).toLocaleString('es-ES');
+const eur = (n) => Number(n).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
+const fmtWhen = (ms) => new Date(ms).toLocaleString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+const loadSms = () => Promise.all([api('/sms'), api('/sms/history'), api('/sms/scheduled')]);
 const SMS_KIND = { real: 'Envío', test: 'Prueba', simulated: 'Simulado' };
 const SMS_STATUS = { accepted: 'Aceptado', error: 'Error', unknown: 'Sin respuesta', sending: 'Enviando' };
 let smsDraft = { list: '', campus: null, text: '', strip: true, phone: '' };
@@ -9,8 +12,8 @@ let smsDraft = { list: '', campus: null, text: '', strip: true, phone: '' };
 async function routeSms() {
   loading();
   try {
-    const [info, log] = await Promise.all([api('/sms'), api('/sms/history')]);
-    if (currentView() === 'sms') smsForm(info, log);
+    const [info, log, plan] = await loadSms();
+    if (currentView() === 'sms') smsForm(info, log, plan);
   } catch (e) {
     main.replaceChildren(h('p', { class: 'note' }, e.message));
   }
@@ -24,14 +27,17 @@ function smsHead(real, sub) {
   ];
 }
 
-function smsForm(info, log, message) {
+function smsForm(info, log, plan, message) {
   const err = h('p', { class: 'error', role: 'alert', hidden: true });
   const status = h('p', { role: 'status', 'aria-live': 'polite' }, message || '');
   const counter = h('span', { class: 'small', 'aria-live': 'polite' });
+  const estimate = h('p', { class: 'small muted', 'aria-live': 'polite' });
   const count = () => {
     const t = smsText.clean(smsDraft.text, smsDraft.strip);
     const m = smsText.measure(t);
     counter.textContent = t ? `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${m.unicode ? ' (con tildes o emojis)' : ''}` : 'Aún no hay mensaje.';
+    const list = info.lists.find((l) => l.id === smsDraft.list);
+    estimate.textContent = t && list?.total ? `Coste aproximado: como mucho ${eur(list.total * m.parts * info.rate * info.price)} + IVA si llegara a las ${num(list.total)} personas de la lista. Al calcular verás el de tu ciudad y los que dieron permiso.` : '';
   };
   if (!info.allCampuses) smsDraft.campus = info.campuses[0];
 
@@ -72,7 +78,7 @@ function smsForm(info, log, message) {
     info.configured ? null : h('p', { class: 'note' }, 'Falta conectar LabsMobile: añade LABS_USER y LABS_TOKEN en Coolify.'),
     h('form', { class: 'form', onsubmit: calc },
       h('div', { class: 'row2' },
-        h('label', {}, 'Lista', h('select', { required: true, onchange: (e) => { smsDraft.list = e.target.value; } },
+        h('label', {}, 'Lista', h('select', { required: true, onchange: (e) => { smsDraft.list = e.target.value; count(); } },
           h('option', { value: '' }, 'Elige una lista'),
           info.lists.map((l) => h('option', { value: l.id, selected: l.id === smsDraft.list }, `${l.name}${l.total == null ? '' : ` (${num(l.total)})`}`)))),
         h('label', {}, 'Ciudad', h('select', { disabled: !info.allCampuses, onchange: (e) => { smsDraft.campus = e.target.value === '?' ? null : e.target.value; } },
@@ -80,30 +86,60 @@ function smsForm(info, log, message) {
           info.campuses.map((c) => h('option', { value: c, selected: c === smsDraft.campus }, c))))),
       h('label', {}, 'Mensaje', h('textarea', { rows: 6, maxlength: 2000, required: true, value: smsDraft.text, oninput: (e) => { smsDraft.text = e.target.value; count(); } }), counter),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.strip, onchange: (e) => { smsDraft.strip = e.target.checked; count(); } }), 'Quitar tildes (caben 160 caracteres en vez de 70)'),
-      h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, 'Calcular a cuántos llega')),
+      estimate,
+      h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, 'Calcular a cuántos llega y cuánto cuesta')),
       h('fieldset', {}, h('legend', {}, 'Probar antes en un móvil'),
         h('div', { class: 'inline' }, phone, h('button', { class: 'btn btn-ghost', type: 'button', onclick: sendTest }, 'Enviar prueba'))),
       err, status),
     me.is_admin ? h('div', { class: 'actions sms-mode' }, h('button', { class: 'btn btn-ghost', onclick: async () => {
-      if (!confirm(info.real ? '¿Pasar a SIMULADO? Nadie podrá enviar SMS de verdad.' : '¿Pasar a REAL? Los envíos llegarán a la gente y gastarán saldo.')) return;
+      if (!confirm(info.real ? '¿Pasar a SIMULADO? Nadie podrá enviar SMS de verdad y los envíos reales programados no saldrán.' : '¿Pasar a REAL? Los envíos llegarán a la gente y gastarán saldo.')) return;
       try { await api('/sms/mode', { method: 'PUT', body: { real: !info.real } }); routeSms(); } catch (ex) { toast(ex.message); }
-    } }, info.real ? 'Pasar a modo SIMULADO' : 'Pasar a modo REAL')) : null,
-    smsLog(log)));
+    } }, info.real ? 'Pasar a modo SIMULADO' : 'Pasar a modo REAL'),
+    h('button', { class: 'btn btn-ghost', onclick: async () => {
+      const v = prompt('Precio de cada crédito de LabsMobile, en euros y sin IVA. Está en tu última recarga: importe dividido entre créditos.', String(info.price).replace('.', ','));
+      if (v === null) return;
+      try { await api('/sms/price', { method: 'PUT', body: { eur: Number(v.trim().replace(',', '.')) } }); routeSms(); } catch (ex) { toast(ex.message); }
+    } }, `Precio por crédito: ${String(info.price).replace('.', ',')} €`)) : null,
+    smsPlan(plan), smsLog(log)));
   count();
 }
 
 function smsReview(id, c) {
   const err = h('p', { class: 'error', role: 'alert', hidden: true });
   const s = c.stats;
-  const typed = h('input', { inputmode: 'numeric', autocomplete: 'off', oninput: () => { go.disabled = typed.value.trim() !== String(c.people); } });
-  const back = (msg) => { loading(); return Promise.all([api('/sms'), api('/sms/history')]).then(([i, l]) => smsForm(i, l, msg)); };
+  const typed = h('input', { inputmode: 'numeric', autocomplete: 'off', oninput: () => refresh() });
+  const when = h('input', { type: 'datetime-local', oninput: () => refresh() });
+  const later = h('input', { type: 'checkbox', onchange: () => refresh() });
+  const whenBox = h('label', { hidden: true }, 'Día y hora', when, h('span', { class: 'small muted' }, 'A esa hora se vuelve a leer la lista: quien se haya dado de baja no lo recibe.'));
+  const label = () => (later.checked ? 'Programar el envío' : c.real ? `Enviar a ${num(c.people)} personas` : 'Simular el envío');
+  const refresh = () => {
+    whenBox.hidden = !later.checked;
+    go.textContent = label();
+    go.disabled = (c.real && typed.value.trim() !== String(c.people)) || (later.checked && !when.value);
+  };
+  const back = (msg) => { loading(); return loadSms().then(([i, l, p]) => smsForm(i, l, p, msg)); };
   const go = h('button', { class: 'btn', disabled: c.real, onclick: async () => {
     go.disabled = true;
     cancel.disabled = true;
+    const confirmed = c.real ? Number(typed.value) : undefined;
+    if (later.checked) {
+      const at = new Date(when.value);
+      err.hidden = true;
+      try {
+        await api(`/sms/calc/${id}/schedule`, { method: 'POST', body: { confirm: confirmed, at: at.toISOString() } });
+      } catch (ex) {
+        err.textContent = ex.message;
+        err.hidden = false;
+        cancel.disabled = false;
+        return refresh();
+      }
+      smsDraft.text = '';
+      return back(`Programado para el ${fmtWhen(at.getTime())}.${c.real ? '' : ' Será una simulación: no llegará ningún SMS.'}`);
+    }
     go.textContent = 'Enviando…';
     let r;
     try {
-      r = await api(`/sms/calc/${id}/send`, { method: 'POST', body: { confirm: c.real ? Number(typed.value) : undefined } });
+      r = await api(`/sms/calc/${id}/send`, { method: 'POST', body: { confirm: confirmed } });
     } catch (ex) {
       // Sin respuesta de la web: puede que haya salido
       err.textContent = ex instanceof TypeError ? 'Se ha perdido la conexión. NO repitas el envío sin mirar antes «Últimos envíos».' : ex.message;
@@ -114,7 +150,7 @@ function smsReview(id, c) {
     }
     if (r.real) smsDraft.text = '';
     await back(r.real ? `LabsMobile ha aceptado el envío a ${num(r.people)} personas.` : `Simulación correcta para ${num(r.people)} personas. No se ha enviado ningún SMS.`);
-  } }, c.real ? `Enviar a ${num(c.people)} personas` : 'Simular el envío');
+  } }, label());
   const cancel = h('button', { class: 'btn btn-ghost', onclick: () => back() }, 'Volver');
   const row = (k, v) => h('tr', {}, h('th', { scope: 'row' }, k), h('td', { class: 'wrap' }, v));
   main.replaceChildren(h('div', { class: 'editor' }, smsHead(c.real),
@@ -122,21 +158,42 @@ function smsReview(id, c) {
       h('h2', {}, 'Revisa antes de enviar'),
       h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {},
         row('Lista', c.list), row('Ciudad', c.campus || 'Todas'), row('Lo recibirán', `${num(c.people)} de ${num(s.total)} personas`),
-        row('SMS', `${num(c.sms)} (${c.parts} por persona)`), row('Saldo', c.credits === null ? 'No disponible' : `${num(c.credits)} créditos`),
+        row('SMS', `${num(c.sms)} (${c.parts} por persona)`), row('Coste aproximado', `${eur(c.cost.eur)} + IVA (${num(c.cost.credits)} créditos)`), row('Saldo', c.credits === null ? 'No disponible' : `${num(c.credits)} créditos${c.credits < c.cost.credits ? `: faltan ${num(c.cost.credits - c.credits)}` : ''}`),
         row('Fuera', `${num(s.otherCampus)} de otra ciudad, ${num(s.noConsent)} sin permiso, ${num(s.noMobile)} sin móvil español, ${num(s.children)} menores, ${num(s.inactive)} inactivos, ${num(s.repeated)} repetidos`)))),
       h('div', { class: 'creds' }, c.text),
+      h('label', { class: 'check' }, later, 'Programar para otro día u hora'), whenBox,
       c.real ? h('label', {}, `Para confirmar, escribe el número de personas: ${c.people}`, typed) : null,
       err, h('div', { class: 'actions' }, go, cancel))));
   scrollTo(0, 0);
 }
 
+const smsWhere = (s) => [s.list_name, s.list_name ? s.campus || 'Todas' : ''].filter(Boolean).join(' · ') || '—';
+const smsDelete = (path, question) => h('button', { class: 'mini danger', onclick: async (e) => {
+  if (!confirm(question)) return;
+  e.target.disabled = true;
+  try { await api(path, { method: 'DELETE' }); } catch (ex) { toast(ex.message); }
+  routeSms();
+} }, 'Borrar');
+
+function smsPlan(plan) {
+  const state = (s) => (s.status === 'failed' ? `No enviado: ${s.error}` : s.error ? `Se reintentará: ${s.error}` : s.status === 'working' ? 'Preparando' : 'Programado');
+  return h('section', { class: 'sms-log' }, h('h2', {}, 'Envíos programados'),
+    plan.length ? h('div', { class: 'tablewrap' }, h('table', {},
+      h('thead', {}, h('tr', {}, ['', 'Sale el', 'Quién', 'Lista', 'SMS', 'Coste aprox.', 'Estado', 'Mensaje'].map((t) => h('th', { class: t === 'SMS' ? 'num' : null }, t)))),
+      h('tbody', {}, plan.map((s) => h('tr', {},
+        h('td', {}, smsDelete(`/sms/scheduled/${s.id}`, s.status === 'failed' ? '¿Borrar este aviso?' : '¿Borrar este envío programado? No saldrá.')),
+        h('td', {}, new Date(s.send_at).toLocaleString('es-ES', { weekday: 'short', day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' })), h('td', {}, s.user_name), h('td', {}, smsWhere(s)), h('td', { class: 'num' }, num(s.people * s.parts)),
+        h('td', {}, s.real ? eur(s.cost) : 'Simulado'), h('td', { class: 'wrap' }, state(s)), h('td', { class: 'wrap' }, s.text)))))) : h('p', { class: 'muted' }, 'No hay ninguno.'));
+}
+
 function smsLog(log) {
   return h('section', { class: 'sms-log' }, h('h2', {}, 'Últimos envíos'),
     log.length ? h('div', { class: 'tablewrap' }, h('table', {},
-      h('thead', {}, h('tr', {}, ['Fecha', 'Quién', 'Tipo', 'Lista', 'SMS', 'Estado', 'Mensaje'].map((t) => h('th', { class: t === 'SMS' ? 'num' : null }, t)))),
+      h('thead', {}, h('tr', {}, ['', 'Fecha', 'Quién', 'Tipo', 'Lista', 'SMS', 'Coste aprox.', 'Estado', 'Mensaje'].map((t) => h('th', { class: t === 'SMS' ? 'num' : null }, t)))),
       h('tbody', {}, log.map((s) => h('tr', {},
+        h('td', {}, s.status === 'sending' ? null : smsDelete(`/sms/history/${s.id}`, '¿Borrar este envío del historial? En LabsMobile seguirá constando.')),
         h('td', {}, fmtDate(s.created_at)), h('td', {}, s.user_name), h('td', {}, SMS_KIND[s.kind]),
-        h('td', {}, [s.list_name, s.list_name ? s.campus || 'Todas' : ''].filter(Boolean).join(' · ') || '—'),
-        h('td', { class: 'num' }, num(s.people * s.parts)),
+        h('td', {}, smsWhere(s)),
+        h('td', { class: 'num' }, num(s.people * s.parts)), h('td', {}, s.cost == null ? '—' : eur(s.cost)),
         h('td', { title: s.response }, SMS_STATUS[s.status]), h('td', { class: 'wrap' }, s.text)))))) : h('p', { class: 'muted' }, 'Todavía no hay ninguno.'));
 }

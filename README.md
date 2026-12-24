@@ -7,6 +7,12 @@ propios usuarios, su base de datos y sus claves.
   móvil español. Quedan fuera menores, perfiles inactivos y números repetidos.
 - **Antes de enviar** se ve a cuántas personas llega, cuántos SMS gasta y el saldo. En real hay que escribir el número
   de personas. Cada cálculo caduca a los 15 minutos y sirve para un solo envío.
+- **Coste aproximado:** SMS × créditos por SMS a España (lo dice LabsMobile) × precio del crédito, sin IVA. El precio lo
+  ajusta el administrador (0,045 € de inicio), porque depende del pack comprado.
+- **Programar:** a su hora se vuelve a leer la lista y a mirar modo, saldo y tope. No sale si la web está en otro modo, si la
+  lista ha crecido más de un 20 % o si ha pasado más de una hora. Si falta saldo o falla PCO, se reintenta cada 10 minutos.
+  Borrarlo lo cancela.
+- **Borrar del historial** quita el envío y su texto; los números siguen contando para el tope diario.
 - **Usuarios:** los crea el administrador, cada uno con su ciudad (o todas) y su tope de SMS al día. Ven los nombres de
   las listas, no los datos de las personas.
 - **Modo SIMULADO / REAL:** empieza en SIMULADO (LabsMobile lo recibe, pero no manda ni cobra). Lo cambia el administrador.

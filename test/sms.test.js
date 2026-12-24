@@ -151,6 +151,81 @@ test('SMS de principio a fin', async (t) => {
   assert.ok(log.every((r) => r.user_name === 'bcn') && !JSON.stringify(log).includes('34600100200'));
   assert.ok((await admin('/sms/history')).body.length >= log.length);
 
+  // ---------- Coste, programados y borrar ----------
+  const sms = require('../src/sms');
+  const { db } = require('../src/db');
+  const soon = () => new Date(Date.now() + 3600000).toISOString();
+  const due = () => db.exec('UPDATE sms_scheduled SET send_at = 1 * (SELECT CAST(strftime(\'%s\', \'now\') AS INTEGER)) * 1000');
+  const plan = async (call = ana) => (await call('/sms/scheduled')).body;
+  assert.strictEqual((await ana('/sms/price', 'PUT', { eur: 0.05 })).status, 403);
+  assert.strictEqual((await admin('/sms/price', 'PUT', { eur: 0 })).status, 400);
+  assert.strictEqual((await admin('/sms/price', 'PUT', { eur: 0.05 })).body.price, 0.05);
+  const book = async (extra = {}) => {
+    c = await calc(ana, msg);
+    return ana(`/sms/calc/${c.id}/schedule`, 'POST', { confirm: c.body.people, at: soon(), ...extra });
+  };
+  assert.strictEqual((await book({ at: new Date(Date.now() - 1000).toISOString() })).status, 400);
+  assert.deepStrictEqual(c.body.cost, { credits: n, eur: Math.round(n * 5) / 100 });
+  assert.strictEqual((await book({ confirm: 1 })).status, 400);
+  assert.strictEqual((await book()).status, 200);
+  count = labs.state.sent.length;
+  await sms.runDue();
+  assert.strictEqual(labs.state.sent.length, count, 'aún no toca');
+  // Borrado: no sale; otro usuario no lo ve ni lo borra
+  await mk('otro@x.es', { campus: 'Madrid' });
+  const otro = await session('otro@x.es', 'demodemo');
+  assert.strictEqual((await plan(otro)).length, 0);
+  assert.strictEqual((await otro(`/sms/scheduled/${(await plan())[0].id}`, 'DELETE')).status, 404);
+  assert.strictEqual((await ana(`/sms/scheduled/${(await plan())[0].id}`, 'DELETE')).status, 200);
+  due();
+  await sms.runDue();
+  assert.strictEqual(labs.state.sent.length, count);
+  // Sale una sola vez aunque haya dos a la vez, y respeta una baja posterior
+  await book();
+  due();
+  const gone = P.find((p) => '34' + p.phone.replace(/\D/g, '').slice(-9) === sent.recipient[3].msisdn);
+  const was = gone.sms;
+  gone.sms = false;
+  await Promise.all([sms.runDue(), sms.runDue()]);
+  assert.strictEqual(labs.state.sent.length, count + 1);
+  assert.ok(!labs.state.sent.at(-1).recipient.some((r) => r.msisdn === sent.recipient[3].msisdn));
+  gone.sms = was;
+  assert.strictEqual((await plan()).length, 0);
+  // Sin saldo se reintenta; pasada una hora, no sale
+  await book();
+  due();
+  const left = labs.state.credits;
+  labs.state.credits = 0;
+  await sms.runDue();
+  assert.match((await plan())[0].error, /Falta saldo/);
+  labs.state.credits = left;
+  await sms.runDue();
+  assert.strictEqual(labs.state.sent.length, count + 1, 'espera 10 minutos');
+  db.exec('UPDATE sms_scheduled SET claimed_at = 0');
+  await sms.runDue();
+  assert.strictEqual(labs.state.sent.length, count + 2);
+  await book();
+  db.exec('UPDATE sms_scheduled SET send_at = 1');
+  await sms.runDue();
+  assert.strictEqual((await plan())[0].status, 'failed');
+  // Cambiar a SIMULADO frena los reales programados
+  await book();
+  due();
+  await admin('/sms/mode', 'PUT', { real: false });
+  db.exec("DELETE FROM sms_scheduled WHERE status = 'failed'");
+  await sms.runDue();
+  assert.match((await plan())[0].error, /SIMULADO/);
+  await admin('/sms/mode', 'PUT', { real: true });
+  assert.strictEqual(labs.state.sent.length, count + 2);
+  // Borrar del historial no devuelve tope diario
+  const { used } = (await ana('/sms')).body;
+  const [last] = (await ana('/sms/history')).body;
+  assert.ok(last.cost > 0);
+  assert.strictEqual((await otro(`/sms/history/${last.id}`, 'DELETE')).status, 404);
+  assert.strictEqual((await ana(`/sms/history/${last.id}`, 'DELETE')).status, 200);
+  assert.ok(!(await admin('/sms/history')).body.some((r) => r.id === last.id));
+  assert.strictEqual((await ana('/sms')).body.used, used);
+
   // ---------- Respuestas ----------
   const inbound = (token, body) => fetch(`${base}/api/inbound/${token}`, { method: 'POST', body: JSON.stringify(body) }).then((r) => r.status);
   assert.strictEqual((await ana('/replies')).status, 403);

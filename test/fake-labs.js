@@ -10,6 +10,7 @@ function createFakeLabs() {
       const json = (status, body) => (res.writeHead(status, { 'Content-Type': 'application/json' }), res.end(JSON.stringify(body)));
       if (!String(req.headers.authorization || '').startsWith('Basic ')) return json(401, { code: '401', message: 'Unauthorized' });
       if (req.url === '/json/balance') return json(200, { code: 0, credits: String(state.credits) });
+      if (req.url === '/json/prices') return json(200, { ES: { isocode: 'ES', prefix: '34', name: 'Spain', credits: 1 } });
       if (req.url !== '/json/send') return json(404, { code: '404' });
       const body = JSON.parse(raw);
       state.sent.push(body);
