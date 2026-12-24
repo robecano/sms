@@ -207,14 +207,16 @@ test('SMS de principio a fin', async (t) => {
   await book();
   db.exec('UPDATE sms_scheduled SET send_at = 1');
   await sms.runDue();
-  assert.strictEqual((await plan())[0].status, 'failed');
+  assert.strictEqual((await plan()).length, 0);
+  const lost = (await ana('/sms/history')).body[0];
+  assert.deepStrictEqual([lost.status, lost.response], ['error', 'La web estaba parada a esa hora']);
   // Cambiar a SIMULADO frena los reales programados
   await book();
   due();
   await admin('/sms/mode', 'PUT', { real: false });
-  db.exec("DELETE FROM sms_scheduled WHERE status = 'failed'");
   await sms.runDue();
-  assert.match((await plan())[0].error, /SIMULADO/);
+  assert.strictEqual((await plan()).length, 0);
+  assert.match((await ana('/sms/history')).body[0].response, /SIMULADO/);
   await admin('/sms/mode', 'PUT', { real: true });
   assert.strictEqual(labs.state.sent.length, count + 2);
   // Prueba programada: a un solo móvil, una vez, y cuenta como prueba
@@ -223,7 +225,6 @@ test('SMS de principio a fin', async (t) => {
   assert.strictEqual((await otro('/sms/test/schedule', 'POST', { text: 'hola', phone: '600100200', at: soon() })).status, 200);
   await sms.runDue();
   assert.strictEqual(labs.state.sent.length, count + 2);
-  db.exec("DELETE FROM sms_scheduled WHERE status = 'failed'");
   due();
   await sms.runDue();
   await sms.runDue();
@@ -233,7 +234,7 @@ test('SMS de principio a fin', async (t) => {
   assert.strictEqual((await plan(otro)).length, 0);
   // Borrar del historial no devuelve tope diario
   const { used } = (await ana('/sms')).body;
-  const [last] = (await ana('/sms/history')).body;
+  const last = (await ana('/sms/history')).body.find((x) => x.status === 'accepted');
   assert.ok(last.cost > 0);
   assert.strictEqual((await otro(`/sms/history/${last.id}`, 'DELETE')).status, 404);
   assert.strictEqual((await ana(`/sms/history/${last.id}`, 'DELETE')).status, 200);

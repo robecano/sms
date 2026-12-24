@@ -11,7 +11,7 @@ propios usuarios, su base de datos y sus claves.
   ajusta el administrador (0,045 € de inicio), porque depende del pack comprado.
 - **Programar:** a su hora se vuelve a leer la lista y a mirar modo, saldo y tope. No sale si la web está en otro modo, si la
   lista ha crecido más de un 20 % o si ha pasado más de una hora. Si falta saldo o falla PCO, se reintenta cada 10 minutos.
-  Borrarlo lo cancela. También se puede programar una prueba a un móvil (el número se guarda solo hasta que sale).
+  Al salir pasa al historial; si no sale, también, con el motivo. Borrarlo lo cancela. También se puede programar una prueba a un móvil (el número se guarda solo hasta que sale).
 - **Borrar del historial** quita el envío y su texto; los números siguen contando para el tope diario.
 - **Usuarios:** los crea el administrador, cada uno con su ciudad (o todas) y su tope de SMS al día. Ven los nombres de
   las listas, no los datos de las personas.

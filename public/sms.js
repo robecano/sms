@@ -4,7 +4,7 @@
 const num = (n) => Number(n).toLocaleString('es-ES');
 const eur = (n) => Number(n).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
 const SMS_KIND = { real: 'Envío', test: 'Prueba', simulated: 'Simulado' };
-const SMS_STATUS = { accepted: 'Aceptado', error: 'Error', unknown: 'Sin respuesta', sending: 'Enviando' };
+const SMS_STATUS = { accepted: 'Aceptado', error: 'No enviado', unknown: 'Sin respuesta', sending: 'Enviando' };
 let smsDraft = { list: '', campus: null, text: '', strip: true, optOut: false, phone: '', later: false, when: '' };
 // El enlace de baja solo se añade si se marca, y se desmarca después de cada envío
 const OPT_OUT_URL = 'is.gd/1baja'; // lleva a /b (también is.gd/hs_es e is.gd/bajahs)
@@ -25,13 +25,23 @@ function laterFields(onchange = () => {}) {
   return [h('label', { class: 'check' }, check, 'Programar para otro día u hora'), box];
 }
 
-/** Envíos programados e historial */
-async function routeLog() {
-  loading();
+/** Envíos programados e historial. Se actualiza solo: al salir, un programado pasa al historial. */
+let logTimer;
+let logShown = '';
+async function routeLog(refresh) {
+  clearTimeout(logTimer);
+  if (!refresh) { logShown = ''; loading(); }
+  const again = () => { if (me && currentView() === 'log') logTimer = setTimeout(() => (document.hidden ? again() : routeLog(true)), 10000); };
   try {
     const [log, plan] = await Promise.all([api('/sms/history'), api('/sms/scheduled')]);
-    if (currentView() === 'log') main.replaceChildren(h('div', { class: 'editor' }, h('h1', {}, 'Programados e historial'), h('a', { class: 'btn', href: '#sms' }, 'Escribir un SMS'), smsPlan(plan), smsLog(log)));
+    if (currentView() !== 'log') return;
+    again();
+    const now = JSON.stringify([log, plan]);
+    if (now === logShown) return;
+    logShown = now;
+    main.replaceChildren(h('div', { class: 'editor' }, h('h1', {}, 'Programados e historial'), h('a', { class: 'btn', href: '#sms' }, 'Escribir un SMS'), smsPlan(plan), smsLog(log)));
   } catch (e) {
+    if (refresh) return again();
     main.replaceChildren(h('p', { class: 'note' }, e.message));
   }
 }
@@ -230,13 +240,13 @@ const logItem = ({ title, state, bad, text, details, action }) => h('article', {
 const smsCount = (s) => `${num(s.people * s.parts)} SMS`;
 
 function smsPlan(plan) {
-  const state = (s) => (s.status === 'failed' ? `No enviado: ${s.error}` : s.error ? `Se reintentará: ${s.error}` : s.status === 'working' ? 'Preparando' : 'Programado');
+  const state = (s) => (s.error ? `Se reintentará: ${s.error}` : s.status === 'working' ? 'Preparando' : 'Programado');
   const date = (ms) => new Date(ms).toLocaleString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
   return h('section', { class: 'sms-log' }, h('h2', {}, 'Envíos programados'),
     plan.length ? h('div', { class: 'log' }, plan.map((s) => logItem({
       title: date(s.send_at), state: state(s), bad: !!s.error, text: s.text,
       details: [s.phone ? `Prueba al ${showPhone(s.phone)}` : smsWhere(s), smsCount(s), s.real ? `${eur(s.cost)} + IVA aprox.` : 'Simulado', s.user_name],
-      action: smsDelete(`/sms/scheduled/${s.id}`, s.status === 'failed' ? '¿Borrar este aviso?' : '¿Borrar este envío programado? No saldrá.'),
+      action: smsDelete(`/sms/scheduled/${s.id}`, '¿Borrar este envío programado? No saldrá.'),
     }))) : h('p', { class: 'muted' }, 'No hay ninguno.'));
 }
 

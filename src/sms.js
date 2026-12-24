@@ -326,7 +326,21 @@ function scheduleTest(user, body) {
 }
 
 async function runOne(row) {
-  const fail = (msg) => db.prepare("UPDATE sms_scheduled SET status = 'failed', error = ? WHERE id = ?").run(msg, row.id);
+  const kind = row.real ? (row.phone ? 'test' : 'real') : 'simulated';
+  // No sale: pasa al historial con el motivo
+  const fail = (msg) => {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (db.prepare('DELETE FROM sms_scheduled WHERE id = ?').run(row.id).changes) {
+        db.prepare("INSERT INTO sms_sends (user_id, user_name, kind, list_name, campus, people, parts, text, status, response) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'error', ?)")
+          .run(row.user_id, row.user_name, kind, row.list_name, row.campus, row.people, row.parts, row.text, msg);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  };
   if (Date.now() > row.send_at + LATE_MS) return fail(row.error || 'La web estaba parada a esa hora');
   try {
     const { phones } = row.phone ? { phones: [row.phone] } : await readRecipients(row.list_id, row.campus);
@@ -342,7 +356,7 @@ async function runOne(row) {
     };
     check();
     if (row.real) await checkSpend(null, phones.length * m.parts);
-    await deliver({ id: row.user_id, name: row.user_name }, row.real ? (row.phone ? 'test' : 'real') : 'simulated', { phones, text: row.text, m, list: row.list_name, campus: row.campus, scheduledId: row.id, check });
+    await deliver({ id: row.user_id, name: row.user_name }, kind, { phones, text: row.text, m, list: row.list_name, campus: row.campus, scheduledId: row.id, check });
   } catch (err) {
     // Si el envío ya había empezado, la fila no existe y el resultado está en el historial
     if (err.final) fail(err.message);
