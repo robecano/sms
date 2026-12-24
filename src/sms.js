@@ -361,7 +361,7 @@ async function scheduled(user) {
 }
 function removeScheduled(user, id) {
   const [where, args] = mine(user);
-  if (!db.prepare(`DELETE FROM sms_scheduled WHERE id = ? AND ${where}`).run(Number(id), ...args).changes) throw bad('Ya no está programado: puede que se haya enviado. Míralo en «Últimos envíos».', 404);
+  if (!db.prepare(`DELETE FROM sms_scheduled WHERE id = ? AND ${where}`).run(Number(id), ...args).changes) throw bad('Ya no está programado: puede que se haya enviado. Míralo en el historial.', 404);
   return { ok: true };
 }
 

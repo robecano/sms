@@ -26,7 +26,7 @@ function repliesView({ pending, done, inboundPath }) {
         h('tbody', {}, done.map((r) => h('tr', {}, h('td', {}, fmtDate(r.handled_at)), h('td', {}, r.people), h('td', {}, showPhone(r.phone)),
           h('td', {}, DONE[r.status]), h('td', {}, r.handled_by), h('td', { class: 'wrap' }, r.message))))))) : null,
     h('details', { class: 'setup', open: !pending.length && !done.length }, h('summary', {}, 'Cómo recibir respuestas'),
-      h('p', {}, `Gratis: marca «Añadir el enlace de baja» al escribir el SMS, o comparte ${location.host}/b. Las bajas que se pidan allí aparecen aquí, y mientras las revisas esa persona no recibe SMS.`),
+      h('p', {}, `Gratis: marca «Añadir el enlace de baja» al escribir el SMS, o comparte ${OPT_OUT_URL}. Las bajas que se pidan allí aparecen aquí, y mientras las revisas esa persona no recibe SMS.`),
       h('p', {}, 'Con coste: solo se puede responder a un número, no a un remitente con nombre. Hace falta contratar un número virtual en LabsMobile y usarlo como remitente (SMS_SENDER en Coolify).'),
       h('p', {}, 'En LabsMobile → Configuración API, pega esta dirección en «URL de recepción de mensajes». Es secreta: no la compartas.'),
       h('div', { class: 'creds' }, url),

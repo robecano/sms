@@ -3,21 +3,44 @@
 
 const num = (n) => Number(n).toLocaleString('es-ES');
 const eur = (n) => Number(n).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
-const fmtWhen = (ms) => new Date(ms).toLocaleString('es-ES', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-const loadSms = () => Promise.all([api('/sms'), api('/sms/history'), api('/sms/scheduled')]);
 const SMS_KIND = { real: 'Envío', test: 'Prueba', simulated: 'Simulado' };
 const SMS_STATUS = { accepted: 'Aceptado', error: 'Error', unknown: 'Sin respuesta', sending: 'Enviando' };
-let smsDraft = { list: '', campus: null, text: '', strip: true, optOut: false, phone: '' };
+let smsDraft = { list: '', campus: null, text: '', strip: true, optOut: false, phone: '', later: false, when: '' };
 // El enlace de baja solo se añade si se marca, y se desmarca después de cada envío
-const optOutLine = () => `Baja: ${location.host}/b`;
+const OPT_OUT_URL = 'is.gd/bajahs'; // lleva a /b
+const optOutLine = () => `Baja: ${OPT_OUT_URL}`;
 const smsBody = () => (smsDraft.optOut && smsDraft.text.trim() ? `${smsDraft.text.trim()}\n${optOutLine()}` : smsDraft.text);
-const smsSent = () => { smsDraft.text = ''; smsDraft.optOut = false; };
+const smsSent = () => Object.assign(smsDraft, { text: '', optOut: false, later: false, when: '' });
+const LATER_HELP = 'A esa hora se vuelve a leer la lista: quien se haya dado de baja no lo recibe.';
+/** Casilla y fecha para programar. Sale igual al escribir y al revisar, y comparte lo elegido. */
+function laterFields(onchange = () => {}) {
+  const when = h('input', { type: 'datetime-local', value: smsDraft.when, required: smsDraft.later, oninput: (e) => { smsDraft.when = e.target.value; onchange(); } });
+  const box = h('label', { hidden: !smsDraft.later }, 'Día y hora', when, h('span', { class: 'small muted' }, LATER_HELP));
+  const check = h('input', { type: 'checkbox', checked: smsDraft.later, onchange: (e) => {
+    smsDraft.later = e.target.checked;
+    box.hidden = !smsDraft.later;
+    when.required = smsDraft.later;
+    onchange();
+  } });
+  return [h('label', { class: 'check' }, check, 'Programar para otro día u hora'), box];
+}
+
+/** Envíos programados e historial */
+async function routeLog() {
+  loading();
+  try {
+    const [log, plan] = await Promise.all([api('/sms/history'), api('/sms/scheduled')]);
+    if (currentView() === 'log') main.replaceChildren(h('div', { class: 'editor' }, h('h1', {}, 'Programados e historial'), smsPlan(plan), smsLog(log)));
+  } catch (e) {
+    main.replaceChildren(h('p', { class: 'note' }, e.message));
+  }
+}
 
 async function routeSms() {
   loading();
   try {
-    const [info, log, plan] = await loadSms();
-    if (currentView() === 'sms') smsForm(info, log, plan);
+    const info = await api('/sms');
+    if (currentView() === 'sms') smsForm(info);
   } catch (e) {
     main.replaceChildren(h('p', { class: 'note' }, e.message));
   }
@@ -31,7 +54,7 @@ function smsHead(real, sub) {
   ];
 }
 
-function smsForm(info, log, plan, message) {
+function smsForm(info, message) {
   const err = h('p', { class: 'error', role: 'alert', hidden: true });
   const status = h('p', { role: 'status', 'aria-live': 'polite' }, message || '');
   const counter = h('span', { class: 'small', 'aria-live': 'polite' });
@@ -91,6 +114,7 @@ function smsForm(info, log, plan, message) {
       h('label', {}, 'Mensaje', h('textarea', { rows: 6, maxlength: 2000, required: true, value: smsDraft.text, oninput: (e) => { smsDraft.text = e.target.value; count(); } }), counter),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.strip, onchange: (e) => { smsDraft.strip = e.target.checked; count(); } }), 'Quitar tildes (caben 160 caracteres en vez de 70)'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.optOut, onchange: (e) => { smsDraft.optOut = e.target.checked; count(); } }), `Añadir el enlace de baja («${optOutLine()}», ${optOutLine().length + 1} caracteres)`),
+      laterFields(),
       estimate,
       h('div', { class: 'actions' }, h('button', { class: 'btn', type: 'submit' }, 'Calcular a cuántos llega y cuánto cuesta')),
       h('fieldset', {}, h('legend', {}, 'Probar antes en un móvil'),
@@ -104,8 +128,7 @@ function smsForm(info, log, plan, message) {
       const v = prompt('Precio de cada crédito de LabsMobile, en euros y sin IVA. Está en tu última recarga: importe dividido entre créditos.', String(info.price).replace('.', ','));
       if (v === null) return;
       try { await api('/sms/price', { method: 'PUT', body: { eur: Number(v.trim().replace(',', '.')) } }); routeSms(); } catch (ex) { toast(ex.message); }
-    } }, `Precio por crédito: ${String(info.price).replace('.', ',')} €`)) : null,
-    smsPlan(plan), smsLog(log)));
+    } }, `Precio por crédito: ${String(info.price).replace('.', ',')} €`)) : null));
   count();
 }
 
@@ -113,22 +136,18 @@ function smsReview(id, c) {
   const err = h('p', { class: 'error', role: 'alert', hidden: true });
   const s = c.stats;
   const typed = h('input', { inputmode: 'numeric', autocomplete: 'off', oninput: () => refresh() });
-  const when = h('input', { type: 'datetime-local', oninput: () => refresh() });
-  const later = h('input', { type: 'checkbox', onchange: () => refresh() });
-  const whenBox = h('label', { hidden: true }, 'Día y hora', when, h('span', { class: 'small muted' }, 'A esa hora se vuelve a leer la lista: quien se haya dado de baja no lo recibe.'));
-  const label = () => (later.checked ? 'Programar el envío' : c.real ? `Enviar a ${num(c.people)} personas` : 'Simular el envío');
+  const label = () => (smsDraft.later ? 'Programar el envío' : c.real ? `Enviar a ${num(c.people)} personas` : 'Simular el envío');
   const refresh = () => {
-    whenBox.hidden = !later.checked;
     go.textContent = label();
-    go.disabled = (c.real && typed.value.trim() !== String(c.people)) || (later.checked && !when.value);
+    go.disabled = (c.real && typed.value.trim() !== String(c.people)) || (smsDraft.later && !smsDraft.when);
   };
-  const back = (msg) => { loading(); return loadSms().then(([i, l, p]) => smsForm(i, l, p, msg)); };
-  const go = h('button', { class: 'btn', disabled: c.real, onclick: async () => {
+  const back = (msg) => { loading(); return api('/sms').then((i) => smsForm(i, msg)); };
+  const go = h('button', { class: 'btn', disabled: c.real || (smsDraft.later && !smsDraft.when), onclick: async () => {
     go.disabled = true;
     cancel.disabled = true;
     const confirmed = c.real ? Number(typed.value) : undefined;
-    if (later.checked) {
-      const at = new Date(when.value);
+    if (smsDraft.later) {
+      const at = new Date(smsDraft.when);
       err.hidden = true;
       try {
         await api(`/sms/calc/${id}/schedule`, { method: 'POST', body: { confirm: confirmed, at: at.toISOString() } });
@@ -139,7 +158,9 @@ function smsReview(id, c) {
         return refresh();
       }
       smsSent();
-      return back(`Programado para el ${fmtWhen(at.getTime())}.${c.real ? '' : ' Será una simulación: no llegará ningún SMS.'}`);
+      toast('Envío programado');
+      location.hash = '#log';
+      return null;
     }
     go.textContent = 'Enviando…';
     let r;
@@ -147,7 +168,7 @@ function smsReview(id, c) {
       r = await api(`/sms/calc/${id}/send`, { method: 'POST', body: { confirm: confirmed } });
     } catch (ex) {
       // Sin respuesta de la web: puede que haya salido
-      err.textContent = ex instanceof TypeError ? 'Se ha perdido la conexión. NO repitas el envío sin mirar antes «Últimos envíos».' : ex.message;
+      err.textContent = ex instanceof TypeError ? 'Se ha perdido la conexión. NO repitas el envío sin mirar antes «Programados e historial».' : ex.message;
       err.hidden = false;
       go.textContent = 'No enviado: vuelve y calcula otra vez';
       cancel.disabled = false;
@@ -166,7 +187,7 @@ function smsReview(id, c) {
         row('SMS', `${num(c.sms)} (${c.parts} por persona)`), row('Coste aproximado', `${eur(c.cost.eur)} + IVA (${num(c.cost.credits)} créditos)`), row('Saldo', c.credits === null ? 'No disponible' : `${num(c.credits)} créditos${c.credits < c.cost.credits ? `: faltan ${num(c.cost.credits - c.credits)}` : ''}`),
         row('Fuera', `${num(s.otherCampus)} de otra ciudad, ${num(s.noConsent)} sin permiso, ${num(s.noMobile)} sin móvil español, ${num(s.children)} menores, ${num(s.inactive)} inactivos, ${num(s.repeated)} repetidos${s.asked ? `, ${num(s.asked)} con la baja pedida` : ''}`)))),
       h('div', { class: 'creds' }, c.text),
-      h('label', { class: 'check' }, later, 'Programar para otro día u hora'), whenBox,
+      laterFields(() => refresh()),
       c.real ? h('label', {}, `Para confirmar, escribe el número de personas: ${c.people}`, typed) : null,
       err, h('div', { class: 'actions' }, go, cancel))));
   scrollTo(0, 0);
@@ -177,7 +198,7 @@ const smsDelete = (path, question) => h('button', { class: 'mini danger', onclic
   if (!confirm(question)) return;
   e.target.disabled = true;
   try { await api(path, { method: 'DELETE' }); } catch (ex) { toast(ex.message); }
-  routeSms();
+  routeLog();
 } }, 'Borrar');
 
 function smsPlan(plan) {
