@@ -25,7 +25,7 @@ propios usuarios, su base de datos y sus claves.
   respuestas hace falta un número virtual de LabsMobile como remitente (`SMS_SENDER`) y pegar en LabsMobile la
   dirección que sale en esa página: a un remitente con nombre no se le puede contestar.
 
-- **Página de baja** (`/b`, pública y gratis; enlace corto `is.gd/bajahs`, creado en is.gd): la persona escribe su móvil y la petición sale en Respuestas. Mientras está
+- **Página de baja** (`/b`, pública y gratis; enlace corto `is.gd/hs_es`, creado en is.gd): la persona escribe su móvil y la petición sale en Respuestas. Mientras está
   pendiente no se le envía nada. El enlace solo va en el SMS si se marca «Añadir el enlace de baja».
 
 El remitente con nombre debe estar inscrito en el registro de alias de la CNMC; si no, los operadores lo bloquean.
