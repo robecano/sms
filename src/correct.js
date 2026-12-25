@@ -7,7 +7,7 @@ const DOWN = 'El corrector no responde ahora. Prueba más tarde; tu mensaje no h
 const minute = limiter(15, 60000);
 const IGNORED = new Set(['SPACE_UNITIES']); // «11h» → «11 h»: gasta caracteres y se entiende igual
 const FIXED = { hillsong: 'Hillsong' };     // nombres propios que el diccionario no conoce
-const LINKS = /\S+@\S+|(?:https?:\/\/|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+(?:\/\S*)?/g;
+const LINKS = /\{[^}]*\}|\[[^\]]*\]|\S+@\S+|(?:https?:\/\/|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+(?:\/\S*)?/g;
 
 const plain = (s) => s.normalize('NFD').replace(/[\u0300\u0301]/g, '').toLowerCase();
 function distance(a, b) {

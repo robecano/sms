@@ -19,7 +19,7 @@ function createFakePco() {
   };
   state.patches = [];
   const person = (p) => ({
-    type: 'Person', id: p.id, attributes: { name: p.name || `Persona ${p.id}`, status: p.status || 'active', child: !!p.child, people_permissions: p.perms || null, site_administrator: !!p.siteAdmin },
+    type: 'Person', id: p.id, attributes: { first_name: p.first ?? 'Ana', name: p.name || `Persona ${p.id}`, status: p.status || 'active', child: !!p.child, people_permissions: p.perms || null, site_administrator: !!p.siteAdmin },
     relationships: {
       phone_numbers: { data: p.phone ? [{ type: 'PhoneNumber', id: `t${p.id}` }] : [] },
       field_data: { data: [{ type: 'FieldDatum', id: `s${p.id}` }] },

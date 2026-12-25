@@ -5,7 +5,8 @@ Object.assign(process.env, { NODE_ENV: 'test', SESSION_SECRET: 'test-'.repeat(10
 const { createFakePco } = require('./fake-pco');
 const { createFakeLabs } = require('./fake-labs');
 const config = require('../src/config');
-const { clean, measure } = require('../public/text');
+const { clean, measure, cleanName, withName } = require('../public/text');
+config.quiet = [24, 0]; // las pruebas no dependen de la hora
 
 test('texto: tildes, límites y partes', () => {
   assert.strictEqual(clean(' Reunión “hoy”… ', true), 'Reunion "hoy"...');
@@ -16,6 +17,13 @@ test('texto: tildes, límites y partes', () => {
   assert.deepStrictEqual(m('á'.repeat(70)), [70, 70, 1, true]);
   assert.deepStrictEqual(m('á'.repeat(135)), [135, 201, 3, true]);
   assert.strictEqual(measure('5€').length, 3);
+});
+
+test('nombres', () => {
+  assert.deepStrictEqual(['  JOSÉ  luis', 'maría', 'João', 'Íñigo', '李', '%x{y}', 'Mari-Carmen', 'McKay'].map(cleanName), ['José luis', 'Maria', 'Joao', 'Iñigo', '', 'Xy', 'Mari-Carmen', 'McKay']);
+  assert.strictEqual(cleanName('Maria de los Angeles Inmaculada'), 'Maria de los Angeles');
+  assert.strictEqual(withName('Hola { Nombre }, {nombre}', "$&"), 'Hola $&, $&');
+  assert.strictEqual(withName('Hola {nombre}', ''), 'Hola familia');
 });
 
 test('móviles españoles', () => {
@@ -274,6 +282,101 @@ test('SMS de principio a fin', async (t) => {
   db.exec("DELETE FROM replies WHERE phone = '34600200301'");
   // Un archivo grande cabe
   assert.strictEqual((await calc(admin, { ...csv, phones: Array.from({ length: 9000 }, (_, i) => `+34 61${String(1000000 + i)}`) })).body.people, 9000);
+  // ---------- Nombre ----------
+  P[27].first = 'Maximiliano';
+  const text = (n) => `Hola {nombre} ${'a'.repeat(n)}`;
+  assert.strictEqual((await calc(admin, { ...csv, text: 'Hola {nombre}' })).body.error.includes('segunda columna'), true);
+  assert.strictEqual((await calc(admin, { ...csv, text: 'Hola {apellido}' })).status, 400);
+  assert.strictEqual((await calc(admin, { ...csv, text: 'A las [hora]' })).status, 400);
+  c = await calc(admin, { ...csv, text: text(148), phones: [['Móvil', 'Nombre'], ['600200300', 'EVA'], ['600200301', 'Maximiliano'], '600200302'] });
+  assert.deepStrictEqual([c.body.people, c.body.parts, c.body.sms, c.body.longer, c.body.unnamed], [3, 1, 5, 2, 1]);
+  assert.strictEqual(c.body.cost.credits, 5);
+  assert.strictEqual((await admin(`/sms/calc/${c.id}/schedule`, 'POST', { confirm: 3, at: soon() })).status, 200);
+  assert.strictEqual((await plan(admin))[0].sms, 5);
+  due();
+  await sms.runDue();
+  let out = labs.state.sent.at(-1);
+  assert.match(out.message, /^Hola %name% a+$/);
+  assert.strictEqual(out.long, 1);
+  assert.deepStrictEqual(out.parameters, [['34600200300', 'Eva'], ['34600200301', 'Maximiliano'], ['34600200302', 'familia']].map(([msisdn, value]) => ({ name: { msisdn, value } })));
+  c = await calc(admin, { ...msg, list: '1', campus: '', text: 'Hola {nombre}' });
+  assert.strictEqual(c.body.unnamed, 0);
+  assert.strictEqual((await admin(`/sms/calc/${c.id}/send`, 'POST', { confirm: c.body.people })).status, 200);
+  assert.strictEqual(labs.state.sent.at(-1).parameters.length, c.body.people);
+
+  // ---------- Entregas ----------
+  const top = async (call = admin) => (await call('/sms/history')).body[0];
+  const ackUrl = new URL(labs.state.sent.at(-1).ackurl);
+  assert.strictEqual(ackUrl.origin, 'https://sms.iglesiahillsong.com');
+  const ack = (q, path = ackUrl.pathname) => fetch(`${base}${path}?${new URLSearchParams({ subid: 'x', ...q })}`).then((x) => x.status);
+  assert.strictEqual(await ack({ msisdn: '34600000001', acklevel: 'handset', status: 'ok' }, ackUrl.pathname.replace(/.$/, (x) => (x === '0' ? '1' : '0'))), 404);
+  assert.strictEqual(await ack({ msisdn: '34600000001', acklevel: 'operator', status: 'ok', desc: 'DELIVRD' }), 200);
+  assert.deepStrictEqual([(await top()).delivered, (await top()).failed], [0, 0]);
+  for (let i = 0; i < 2; i++) await ack({ msisdn: '34600000001', acklevel: 'handset', status: 'ok', desc: 'DELIVRD' });
+  await ack({ msisdn: '34600000002', acklevel: 'error', status: 'ko', desc: 'UNDELIV' });
+  await ack({ msisdn: '34600000001', acklevel: 'error', status: 'ko', desc: 'EXPIRED' });
+  const sendId = (await top()).id;
+  assert.deepStrictEqual([(await top()).delivered, (await top()).failed], [1, 1]);
+  assert.deepStrictEqual((await admin(`/sms/history/${sendId}/failed`)).body, [{ phone: '34600000002', detail: 'UNDELIV' }]);
+  assert.strictEqual((await otro(`/sms/history/${sendId}/failed`)).status, 404);
+  assert.ok(!JSON.stringify(db.prepare('SELECT * FROM sms_acks').all()).includes('34600000001'));
+
+  // ---------- Noche ----------
+  config.quiet = [0, 0];
+  c = await calc(admin, csv);
+  let res = await admin(`/sms/calc/${c.id}/send`, 'POST', { confirm: 3 });
+  assert.deepStrictEqual([res.status, res.body.ask], [409, 'night']);
+  assert.strictEqual((await admin(`/sms/calc/${c.id}/schedule`, 'POST', { confirm: 3, at: soon() })).body.ask, 'night');
+  assert.strictEqual((await admin(`/sms/calc/${c.id}/send`, 'POST', { confirm: 3, night: true })).status, 200);
+  config.quiet = [24, 0];
+
+  // ---------- Mensajes guardados ----------
+  assert.strictEqual((await ana('/sms/templates', 'POST', { name: 'Domingo', text: 'Hola' })).body[0].mine, true);
+  assert.strictEqual((await otro('/sms/templates', 'POST', { name: 'domingo', text: 'Otro', replace: true })).status, 409);
+  res = await ana('/sms/templates', 'POST', { name: 'DOMINGO', text: 'Nuevo' });
+  assert.deepStrictEqual([res.status, res.body.ask], [409, 'replace']);
+  assert.strictEqual((await ana('/sms/templates', 'POST', { name: 'domingo', text: 'Nuevo', replace: true })).body[0].text, 'Nuevo');
+  const [tpl] = (await otro('/sms')).body.templates;
+  assert.deepStrictEqual([tpl.name, tpl.mine], ['Domingo', false]);
+  assert.strictEqual((await otro(`/sms/templates/${tpl.id}`, 'DELETE')).status, 404);
+  assert.deepStrictEqual((await ana(`/sms/templates/${tpl.id}`, 'DELETE')).body, []);
+
+  // ---------- Avisos ----------
+  const alerts = require('../src/alerts');
+  assert.strictEqual((await ana('/sms')).body.notices, undefined);
+  assert.strictEqual((await ana('/sms/alerts', 'PUT', { email: 'a@b.es' })).status, 403);
+  assert.strictEqual((await admin('/sms/alerts', 'PUT', { email: 'mal' })).status, 400);
+  assert.deepStrictEqual((await admin('/sms/alerts', 'PUT', { email: 'a@b.es' })).body, { ready: false, email: 'a@b.es', sent: false });
+  const mails = [];
+  const smtp = require('node:net').createServer((sock) => {
+    let data = null;
+    sock.write('220 x\r\n');
+    sock.on('error', () => {}).on('data', (d) => {
+      for (const line of String(d).split('\r\n')) {
+        if (data !== null) { if (line === '.') { mails.push(data); data = null; sock.write('250 ok\r\n'); } else data += line + '\n'; } else if (/^EHLO/.test(line)) sock.write('250-x\r\n250 AUTH PLAIN\r\n');
+        else if (/^AUTH/.test(line)) sock.write('235 ok\r\n');
+        else if (/^DATA/.test(line)) { data = ''; sock.write('354 ok\r\n'); } else if (/^QUIT/.test(line)) sock.end('221 x\r\n');
+        else if (line) sock.write('250 ok\r\n');
+      }
+    });
+  });
+  await new Promise((x) => smtp.listen(0, '127.0.0.1', x));
+  Object.assign(config.smtp, { host: '127.0.0.1', port: smtp.address().port, user: 'u@x.es', pass: 'p', plain: true });
+  assert.strictEqual((await admin('/sms/alerts', 'PUT', { email: 'a@b.es' })).body.sent, true);
+  labs.state.credits = 20;
+  const types = (await admin('/sms')).body.notices.map((n) => n.type);
+  assert.ok(types.includes('credits') && types.includes('failed'));
+  await alerts.check();
+  await alerts.check();
+  assert.strictEqual(mails.length, 2, 'prueba + un solo aviso');
+  labs.state.credits = 5000;
+  await alerts.check();
+  labs.state.credits = 20;
+  await alerts.check();
+  assert.strictEqual(mails.length, 3, 'vuelve a avisar si vuelve a bajar');
+  labs.state.credits = 50000;
+  smtp.close();
+
   // Borrar del historial no devuelve tope diario
   const { used } = (await ana('/sms')).body;
   const last = (await ana('/sms/history')).body.find((x) => x.status === 'accepted');

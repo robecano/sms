@@ -2,7 +2,8 @@ const crypto = require('crypto');
 const config = require('./config');
 const { db } = require('./db');
 const { request, getAll, attrs, relId } = require('./pco');
-const { clean, measure } = require('../public/text');
+const { clean, measure, hasName, withName, cleanName, NAME } = require('../public/text');
+const acks = require('./acks');
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
 
@@ -106,6 +107,7 @@ function pickRecipients({ data, included }, campus, consentField) {
   const related = (p, rel, type) => (p.relationships?.[rel]?.data || []).map((r) => byKey.get(`${type}:${r.id}`)).filter(Boolean);
   const out = { total: data.length, otherCampus: 0, noConsent: 0, children: 0, inactive: 0, noMobile: 0, repeated: 0 };
   const phones = new Set();
+  const names = new Map();
   for (const p of data) {
     const campusId = relId(p, 'primary_campus');
     const name = campusId ? String(attrs(byKey.get(`Campus:${campusId}`)).name || '').trim() : NO_CAMPUS;
@@ -118,10 +120,45 @@ function pickRecipients({ data, included }, campus, consentField) {
     const mobile = related(p, 'phone_numbers', 'PhoneNumber').sort((a, b) => weight(b) - weight(a))
       .map((t) => spanishMobile(attrs(t).number) || spanishMobile(attrs(t).e164)).find(Boolean);
     if (!mobile) { out.noMobile++; continue; }
-    if (phones.has(mobile)) { out.repeated++; continue; }
+    const first = cleanName(attrs(p).first_name);
+    if (phones.has(mobile)) {
+      if (names.get(mobile) !== first) names.set(mobile, ''); // móvil compartido: sin nombre
+      out.repeated++;
+      continue;
+    }
     phones.add(mobile);
+    names.set(mobile, first);
   }
-  return { phones: [...phones], stats: out };
+  return { phones: [...phones], names, stats: out };
+}
+
+// ---------- Nombres: cuántos SMS son de verdad ----------
+
+/** Con {nombre} cada mensaje mide distinto: { sms, longer, unnamed, long } */
+function sizeUp(text, m, phones, names) {
+  if (!hasName(text)) return { sms: phones.length * m.parts, longer: 0, unnamed: 0, long: m.parts > 1 };
+  let total = 0;
+  let longer = 0;
+  let unnamed = 0;
+  let max = 1;
+  for (const p of phones) {
+    const name = names?.get(p) || '';
+    if (!name) unnamed++;
+    const { parts } = measure(withName(text, name));
+    if (parts > MAX_PARTS) throw bad(`Con algunos nombres el mensaje pasa de ${MAX_PARTS} SMS. Acórtalo un poco.`);
+    if (parts > m.parts) longer++;
+    max = Math.max(max, parts);
+    total += parts;
+  }
+  return { sms: total, longer, unnamed, long: max > 1 };
+}
+
+// ---------- Horario ----------
+
+const LOCAL_HOUR = new Intl.DateTimeFormat('en-GB', { timeZone: config.tz, hour: '2-digit', hourCycle: 'h23' });
+const isNight = (ms) => { const hour = Number(LOCAL_HOUR.format(ms)); return hour >= config.quiet[0] || hour < config.quiet[1]; };
+function checkNight(c, when, ok) {
+  if (c.real && isNight(when) && ok !== true) throw Object.assign(bad('Es de noche: entre las 22:00 y las 8:00 hay que confirmarlo dos veces', 409), { ask: 'night' });
 }
 
 // ---------- Permisos y topes de cada uno ----------
@@ -130,7 +167,7 @@ const LOCAL_DAY = new Intl.DateTimeFormat('en-CA', { timeZone: config.tz });
 /** SMS y pruebas de hoy (hora local). Cuenta también lo que está en marcha o quedó sin respuesta. */
 function usage(userId) {
   const today = LOCAL_DAY.format(new Date());
-  const rows = db.prepare("SELECT kind, people * parts AS sms, created_at FROM sms_sends WHERE user_id = ? AND kind != 'simulated' AND status != 'error' AND created_at >= datetime('now', '-2 days')").all(userId)
+  const rows = db.prepare("SELECT kind, COALESCE(sms, people * parts) AS sms, created_at FROM sms_sends WHERE user_id = ? AND kind != 'simulated' AND status != 'error' AND created_at >= datetime('now', '-2 days')").all(userId)
     .filter((r) => LOCAL_DAY.format(new Date(r.created_at.replace(' ', 'T') + 'Z')) === today);
   return { sms: rows.reduce((n, r) => n + r.sms, 0), tests: rows.filter((r) => r.kind === 'test').length };
 }
@@ -138,7 +175,11 @@ function usage(userId) {
 function readMessage(body) {
   const text = clean(String(body?.text || '').slice(0, 2000), body?.stripAccents !== false);
   if (!text) throw bad('Escribe el mensaje');
-  const m = measure(text);
+  const gap = text.match(/\[[^\]\n]{1,40}\]/);
+  if (gap) throw bad(`Falta rellenar ${gap[0]} en el mensaje`);
+  const odd = text.replace(NAME, '').match(/\{[^}\n]*\}/);
+  if (odd) throw bad(`No conozco ${odd[0]}. Solo se puede usar {nombre}.`);
+  const m = measure(withName(text, 'Ana')); // los nombres cortos dan el mínimo; el total exacto se cuenta persona a persona
   if (m.parts > MAX_PARTS) throw bad(`El mensaje es demasiado largo: máximo ${MAX_PARTS} SMS por persona`);
   return { text, m };
 }
@@ -165,14 +206,14 @@ setInterval(() => {
 /** Lee la lista ahora mismo y devuelve a quién le llega */
 async function readRecipients(listId, campus) {
   const res = await getAll(`/people/v2/lists/${listId}/people`, { include: 'phone_numbers,field_data,primary_campus' });
-  const { phones: allowed, stats } = pickRecipients(res, campus, config.smsConsentField);
+  const { phones: allowed, names, stats } = pickRecipients(res, campus, config.smsConsentField);
   // Quien ha pedido la baja en la web no recibe nada mientras se revisa
   const asked = new Set(db.prepare("SELECT phone FROM replies WHERE source = 'web' AND status = 'new'").all().map((r) => r.phone));
   const phones = allowed.filter((p) => !asked.has(p));
   stats.asked = allowed.length - phones.length;
   if (!phones.length) throw bad('Nadie de esta selección tiene permiso y móvil español');
   if (phones.length > MAX_PEOPLE) throw bad(`Son más de ${MAX_PEOPLE} personas. Elige una ciudad o una lista más pequeña.`);
-  return { phones, stats };
+  return { phones, names, stats };
 }
 // ---------- CSV: una columna con un móvil por fila ----------
 
@@ -194,14 +235,16 @@ async function blockedPhones() {
 
 /** Celdas del CSV → móviles sin repetir y sin bajas. La primera fila puede ser un título. */
 async function readCsv(cells) {
-  const rows = cells.map((c) => String(c ?? '').trim().slice(0, 60)).filter(Boolean);
-  if (rows.length && !/\d/.test(rows[0])) rows.shift();
+  const cell60 = (c) => String(c ?? '').trim().slice(0, 60);
+  const rows = cells.map((c) => (Array.isArray(c) ? [cell60(c[0]), cell60(c[1])] : [cell60(c), ''])).filter(([c]) => c);
+  if (rows.length && !/\d/.test(rows[0][0])) rows.shift();
+  const names = new Map();
   const stats = { csv: true, total: rows.length, invalid: 0, repeated: 0, off: 0, examples: [] };
   const all = new Set();
-  for (const cell of rows) {
+  for (const [cell, name] of rows) {
     const phone = /[a-z]/i.test(cell) ? null : spanishMobile(cell.replace(/[.,]0+$/, ''));
     if (!phone) { stats.invalid++; if (stats.examples.length < 5) stats.examples.push(cell); } else if (all.has(phone)) stats.repeated++;
-    else all.add(phone);
+    else { all.add(phone); names.set(phone, cleanName(name)); }
   }
   if (!all.size) throw bad('No hay ningún móvil español en el archivo. Tiene que haber un número por fila, en la primera columna.');
   if (all.size > MAX_PEOPLE) throw bad(`El archivo tiene más de ${MAX_PEOPLE} móviles. Divídelo en varios.`);
@@ -209,7 +252,7 @@ async function readCsv(cells) {
   const phones = [...all].filter((p) => !blocked.has(p));
   stats.off = all.size - phones.length;
   if (!phones.length) throw bad('Todos los móviles del archivo están de baja');
-  return { phones, stats };
+  return { phones, names, stats };
 }
 
 const pcoError = (err) => (err.status && err.message ? err.message : 'No se pudo leer Planning Center. Prueba otra vez.');
@@ -236,7 +279,10 @@ async function startCalc(user, body) {
   const calc = { userId: user.id, at: Date.now(), state: 'working', listId: list.id, list: list.name, campus, text, m, real: isReal() };
   calcs.set(id, calc);
   (csv ? readCsv(body.phones) : readRecipients(list.id, campus))
-    .then((found) => Object.assign(calc, { state: 'ready', at: Date.now(), ...found }))
+    .then((found) => {
+      if (csv && hasName(text) && !found.phones.some((p) => found.names.get(p))) throw bad('El mensaje lleva {nombre}, pero el archivo no tiene nombres. Ponlos en la segunda columna.');
+      Object.assign(calc, { size: sizeUp(text, m, found.phones, found.names), ...found, state: 'ready', at: Date.now() });
+    })
     .catch((err) => Object.assign(calc, { state: 'error', at: Date.now(), error: pcoError(err) }));
   return { id };
 }
@@ -252,7 +298,7 @@ async function calcStatus(user, id) {
   if (c.state === 'error') return { state: c.state, error: c.error };
   return {
     state: c.state, real: c.real, list: c.list, campus: c.campus, text: c.text, people: c.phones.length, parts: c.m.parts,
-    sms: c.phones.length * c.m.parts, stats: c.stats, credits: await balance(), cost: await costOf(c.phones.length * c.m.parts),
+    sms: c.size.sms, longer: c.size.longer, unnamed: c.size.unnamed, stats: c.stats, credits: await balance(), cost: await costOf(c.size.sms),
   };
 }
 
@@ -271,8 +317,8 @@ function checkDaily(user, sms) {
   return used;
 }
 
-async function deliver(user, kind, { phones, text, m, list = '', campus = '', scheduledId, check }) {
-  const cost = kind === 'simulated' ? null : (await costOf(phones.length * m.parts)).eur;
+async function deliver(user, kind, { phones, names, text, m, size = sizeUp(text, m, phones, names), list = '', campus = '', scheduledId, check }) {
+  const cost = kind === 'simulated' ? null : (await costOf(size.sms)).eur;
   // Sin `await` desde aquí hasta guardar: el tope se mira y el envío se anota de una vez
   check?.();
   let lastInsertRowid;
@@ -280,19 +326,22 @@ async function deliver(user, kind, { phones, text, m, list = '', campus = '', sc
   try {
     // Un programado sale una sola vez: solo envía quien consigue borrar su fila
     if (scheduledId && !db.prepare("DELETE FROM sms_scheduled WHERE id = ? AND status = 'working'").run(scheduledId).changes) throw bad('Este envío programado ya no existe');
-    ({ lastInsertRowid } = db.prepare("INSERT INTO sms_sends (user_id, user_name, kind, list_name, campus, people, parts, text, cost, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending')")
-      .run(user.id, user.name || user.email, kind, list, campus, phones.length, m.parts, text, cost));
+    ({ lastInsertRowid } = db.prepare("INSERT INTO sms_sends (user_id, user_name, kind, list_name, campus, people, parts, text, cost, sms, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'sending')")
+      .run(user.id, user.name || user.email, kind, list, campus, phones.length, m.parts, text, cost, size.sms));
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
   }
   const finish = (status, ref, response) => db.prepare('UPDATE sms_sends SET status = ?, ref = ?, response = ? WHERE id = ?').run(status, String(ref || ''), String(response || '').slice(0, 300), lastInsertRowid);
-  const body = { message: text, recipient: phones.map((msisdn) => ({ msisdn })), label: 'planning-center' };
+  const personal = hasName(text);
+  const body = { message: text.replace(NAME, '%name%'), recipient: phones.map((msisdn) => ({ msisdn })), label: 'planning-center' };
   if (config.smsSender) body.tpoa = config.smsSender;
-  if (m.parts > 1) body.long = 1;
+  if (personal) body.parameters = phones.map((msisdn) => ({ name: { msisdn, value: withName('{nombre}', names?.get(msisdn)) } }));
+  if (size.long) body.long = 1;
   if (m.unicode) body.ucs2 = 1;
   if (kind === 'simulated') body.test = 1;
+  else body.ackurl = acks.url(lastInsertRowid);
   let out;
   try {
     out = await labs('/json/send', body);
@@ -317,11 +366,12 @@ function confirmed(user, id, confirm) {
   return c;
 }
 
-async function send(user, id, confirm) {
+async function send(user, id, confirm, night) {
   const c = confirmed(user, id, confirm);
-  const check = c.real ? () => checkDaily(user, c.phones.length * c.m.parts) : undefined;
+  checkNight(c, Date.now(), night);
+  const check = c.real ? () => checkDaily(user, c.size.sms) : undefined;
   if (c.real) {
-    await checkSpend(user, c.phones.length * c.m.parts);
+    await checkSpend(user, c.size.sms);
     getCalc(user, id); // por si se ha enviado mientras se miraba el saldo
     check();
   }
@@ -338,7 +388,7 @@ async function sendTest(user, body) {
   const check = real ? () => {
     if (checkDaily(user, m.parts).tests >= TESTS_PER_DAY) throw bad(`Ya has hecho ${TESTS_PER_DAY} pruebas hoy`);
   } : undefined;
-  return deliver(user, real ? 'test' : 'simulated', { phones: [phone], text, m, check });
+  return deliver(user, real ? 'test' : 'simulated', { phones: [phone], names: new Map([[phone, cleanName(user.name)]]), text, m, check });
 }
 
 // ---------- Programar ----------
@@ -351,13 +401,14 @@ function futureTime(at) {
 }
 
 /** Guarda el envío para más tarde. Los móviles no se guardan (salvo los de un CSV): se vuelve a leer la lista a la hora de enviar. */
-function schedule(user, id, { confirm, at } = {}) {
+function schedule(user, id, { confirm, at, night } = {}) {
   const c = confirmed(user, id, confirm);
   const when = futureTime(at);
-  const sms = c.phones.length * c.m.parts;
+  checkNight(c, when, night);
+  const { sms } = c.size;
   if (c.real && sms > user.sms_daily) throw bad(`Superas tu tope diario: ${user.sms_daily} SMS`);
-  db.prepare('INSERT INTO sms_scheduled (user_id, user_name, real, list_id, list_name, campus, text, people, parts, send_at, phones) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(user.id, user.name || user.email, c.real ? 1 : 0, c.listId, c.list, c.campus, c.text, c.phones.length, c.m.parts, when, c.listId === 'csv' ? JSON.stringify(c.phones) : '');
+  db.prepare('INSERT INTO sms_scheduled (user_id, user_name, real, list_id, list_name, campus, text, people, parts, send_at, phones, sms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(user.id, user.name || user.email, c.real ? 1 : 0, c.listId, c.list, c.campus, c.text, c.phones.length, c.m.parts, when, c.listId === 'csv' ? JSON.stringify(c.phones.map((p) => [p, c.names.get(p) || ''])) : '', sms);
   calcs.delete(String(id));
   return { ok: true };
 }
@@ -381,8 +432,8 @@ async function runOne(row) {
     db.exec('BEGIN IMMEDIATE');
     try {
       if (db.prepare('DELETE FROM sms_scheduled WHERE id = ?').run(row.id).changes) {
-        db.prepare("INSERT INTO sms_sends (user_id, user_name, kind, list_name, campus, people, parts, text, status, response) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'error', ?)")
-          .run(row.user_id, row.user_name, kind, row.list_name, row.campus, row.people, row.parts, row.text, msg);
+        db.prepare("INSERT INTO sms_sends (user_id, user_name, kind, list_name, campus, people, parts, text, sms, scheduled, status, response) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 'error', ?)")
+          .run(row.user_id, row.user_name, kind, row.list_name, row.campus, row.people, row.parts, row.text, row.sms, msg);
       }
       db.exec('COMMIT');
     } catch (err) {
@@ -391,9 +442,11 @@ async function runOne(row) {
     }
   };
   if (Date.now() > row.send_at + LATE_MS) return fail(row.error || 'La web estaba parada a esa hora');
+  if (row.real && !row.phone && isNight(Date.now()) && !isNight(row.send_at)) return fail(row.error || 'Se había hecho de noche');
   try {
-    const { phones } = row.phone ? { phones: [row.phone] } : row.phones ? await readCsv(JSON.parse(row.phones)) : await readRecipients(row.list_id, row.campus);
-    const m = measure(row.text);
+    const { phones, names } = row.phone ? { phones: [row.phone], names: new Map([[row.phone, cleanName(row.user_name)]]) } : row.phones ? await readCsv(JSON.parse(row.phones)) : await readRecipients(row.list_id, row.campus);
+    const m = measure(withName(row.text, 'Ana'));
+    const size = sizeUp(row.text, m, phones, names);
     const check = () => {
       // Se mira todo otra vez justo antes: usuario, modo y topes de ahora
       const user = db.prepare('SELECT * FROM users WHERE id = ? AND active = 1').get(row.user_id);
@@ -401,11 +454,11 @@ async function runOne(row) {
       if (!row.phone && user.sms_campus && user.sms_campus !== row.campus) throw Object.assign(bad('El usuario ya no puede enviar a esta ciudad'), { final: true });
       if (!!row.real !== isReal()) throw Object.assign(bad(row.real ? 'La web estaba en modo SIMULADO' : 'Se programó en SIMULADO y la web está en REAL'), { final: true });
       if (phones.length > row.people * 1.2 + 10) throw Object.assign(bad(`La lista ha crecido mucho: ${phones.length} personas en vez de ${row.people}`), { final: true });
-      if (row.real && checkDaily(user, phones.length * m.parts).tests >= TESTS_PER_DAY && row.phone) throw bad(`Ya has hecho ${TESTS_PER_DAY} pruebas hoy`);
+      if (row.real && checkDaily(user, size.sms).tests >= TESTS_PER_DAY && row.phone) throw bad(`Ya has hecho ${TESTS_PER_DAY} pruebas hoy`);
     };
     check();
-    if (row.real) await checkSpend(null, phones.length * m.parts);
-    await deliver({ id: row.user_id, name: row.user_name }, kind, { phones, text: row.text, m, list: row.list_name, campus: row.campus, scheduledId: row.id, check });
+    if (row.real) await checkSpend(null, size.sms);
+    await deliver({ id: row.user_id, name: row.user_name }, kind, { phones, names, size, text: row.text, m, list: row.list_name, campus: row.campus, scheduledId: row.id, check });
   } catch (err) {
     // Si el envío ya había empezado, la fila no existe y el resultado está en el historial
     if (err.final) fail(err.message);
@@ -436,8 +489,8 @@ function startScheduler() {
 const mine = (user) => (user.is_admin ? ['1 = 1', []] : ['user_id = ?', [user.id]]);
 async function scheduled(user) {
   const [where, args] = mine(user);
-  const rows = db.prepare(`SELECT id, user_name, real, phone, list_name, campus, people, parts, text, send_at, status, error FROM sms_scheduled WHERE ${where} ORDER BY send_at`).all(...args);
-  return Promise.all(rows.map(async (r) => ({ ...r, cost: (await costOf(r.people * r.parts)).eur })));
+  const rows = db.prepare(`SELECT id, user_name, real, phone, list_name, campus, people, parts, COALESCE(sms, people * parts) AS sms, text, send_at, status, error FROM sms_scheduled WHERE ${where} ORDER BY send_at`).all(...args);
+  return Promise.all(rows.map(async (r) => ({ ...r, cost: (await costOf(r.sms)).eur })));
 }
 function removeScheduled(user, id) {
   const [where, args] = mine(user);
@@ -447,7 +500,9 @@ function removeScheduled(user, id) {
 
 /** Últimos envíos: los admins ven todos; los demás, los suyos */
 function history(user) {
-  const cols = 'id, user_name, kind, list_name, campus, people, parts, text, status, response, cost, created_at';
+  const cols = `id, user_name, kind, list_name, campus, people, parts, text, status, response, cost, COALESCE(sms, people * parts) AS sms, created_at,
+  (SELECT COUNT(*) FROM sms_acks a WHERE a.send_id = sms_sends.id AND a.state = 'ok') AS delivered,
+  (SELECT COUNT(*) FROM sms_acks a WHERE a.send_id = sms_sends.id AND a.state = 'ko') AS failed`;
   return user.is_admin
     ? db.prepare(`SELECT ${cols} FROM sms_sends WHERE hidden = 0 ORDER BY id DESC LIMIT 100`).all()
     : db.prepare(`SELECT ${cols} FROM sms_sends WHERE hidden = 0 AND user_id = ? ORDER BY id DESC LIMIT 100`).all(user.id);
@@ -457,7 +512,14 @@ function history(user) {
 function removeSend(user, id) {
   const [where, args] = mine(user);
   if (!db.prepare(`UPDATE sms_sends SET hidden = 1, text = '', list_name = '', response = '' WHERE id = ? AND hidden = 0 AND status != 'sending' AND ${where}`).run(Number(id), ...args).changes) throw bad('No se puede borrar: ya no existe o se está enviando', 404);
+  db.prepare('DELETE FROM sms_acks WHERE send_id = ?').run(Number(id));
   return { ok: true };
 }
+/** Móviles a los que no llegó un envío propio (o cualquiera, si es admin) */
+function failedPhones(user, id) {
+  const [where, args] = mine(user);
+  if (!db.prepare(`SELECT 1 FROM sms_sends WHERE id = ? AND hidden = 0 AND ${where}`).get(Number(id), ...args)) throw bad('Ese envío ya no existe', 404);
+  return acks.failed(id);
+}
 
-module.exports = { schedule, scheduleTest, scheduled, removeScheduled, removeSend, runDue, startScheduler, setPrice, price, catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };
+module.exports = { failedPhones, balance, schedule, scheduleTest, scheduled, removeScheduled, removeSend, runDue, startScheduler, setPrice, price, catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };

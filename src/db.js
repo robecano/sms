@@ -80,6 +80,27 @@ const sendCols = db.prepare('PRAGMA table_info(sms_sends)').all().map((c) => c.n
 if (!sendCols.includes('hidden')) db.exec('ALTER TABLE sms_sends ADD COLUMN hidden INTEGER NOT NULL DEFAULT 0');
 if (!sendCols.includes('cost')) db.exec('ALTER TABLE sms_sends ADD COLUMN cost REAL');
 
+// sms = total de SMS (con nombres, no todos ocupan igual); scheduled = era programado y no salió
+if (!sendCols.includes('sms')) db.exec('ALTER TABLE sms_sends ADD COLUMN sms INTEGER');
+if (!sendCols.includes('scheduled')) db.exec('ALTER TABLE sms_sends ADD COLUMN scheduled INTEGER NOT NULL DEFAULT 0');
+if (!db.prepare('PRAGMA table_info(sms_scheduled)').all().some((c) => c.name === 'sms')) db.exec('ALTER TABLE sms_scheduled ADD COLUMN sms INTEGER');
+db.exec(`
+CREATE TABLE IF NOT EXISTS sms_acks (
+  send_id INTEGER NOT NULL REFERENCES sms_sends(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('ok','ko')),
+  detail TEXT NOT NULL DEFAULT '',
+  phone TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (send_id, key)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS templates (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+  text TEXT NOT NULL,
+  user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+);`);
+
 // phone: solo en las pruebas programadas; se borra con la fila al enviarse
 if (!db.prepare('PRAGMA table_info(sms_scheduled)').all().some((c) => c.name === 'phone')) db.exec("ALTER TABLE sms_scheduled ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
 

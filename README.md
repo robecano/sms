@@ -7,6 +7,13 @@ propios usuarios, su base de datos y sus claves.
   móvil español. Quedan fuera menores, perfiles inactivos y números repetidos.
 - **Antes de enviar** se ve a cuántas personas llega, cuántos SMS gasta y el saldo. En real hay que escribir el número
   de personas. Cada cálculo caduca a los 15 minutos y sirve para un solo envío.
+- **Entregas:** cada envío real lleva una dirección firmada (`/api/ack/…`) a la que LabsMobile avisa por móvil. De los entregados
+  se guarda solo una huella; de los fallidos, el número 30 días. No hay que configurar nada en LabsMobile.
+- **{nombre}:** se cambia por el nombre de Planning Center (o la 2.ª columna del CSV) con el campo `parameters` de LabsMobile.
+  Sin nombre, o con el móvil compartido, pone «familia». El total de SMS se cuenta persona a persona.
+- **Horario:** de 22:00 a 8:00 un envío real a una lista pide una segunda confirmación. Un reintento nunca sale de noche por su cuenta.
+- **Mensajes guardados:** los usa todo el equipo; los cambia o borra quien los creó o un administrador.
+- **Avisos:** en «Enviar» para los administradores, y por email si están `SMTP_HOST`, `SMTP_USER` y `SMTP_PASS`.
 - **CSV:** en vez de una lista, un archivo de una columna con un móvil por fila (solo usuarios con todas las ciudades). Quien envía
   declara que hay permiso; se quitan los que tengan el campo en No en PCO y las bajas. Si se programa, los móviles se guardan
   hasta que sale o se cancela.

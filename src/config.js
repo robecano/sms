@@ -27,6 +27,10 @@ module.exports = {
     user: process.env.LABS_USER || '',
     token: process.env.LABS_TOKEN || '',
   },
+  publicUrl: url(process.env.PUBLIC_URL, 'https://sms.iglesiahillsong.com'), // adonde avisa LabsMobile de las entregas
+  quiet: [22, 8], // de 22:00 a 8:00 los envíos piden una segunda confirmación
+  // Avisos por email (opcional)
+  smtp: { host: process.env.SMTP_HOST || '', port: Number(process.env.SMTP_PORT) || 465, user: process.env.SMTP_USER || '', pass: process.env.SMTP_PASS || '', from: process.env.SMTP_FROM || '' },
   correctorBase: url(process.env.CORRECTOR_BASE_URL, 'https://api.languagetool.org'),
   smsSender: (process.env.SMS_SENDER || '').trim(), // vacío = el remitente por defecto de la cuenta
   smsConsentField: String(process.env.SMS_CONSENT_FIELD || '924396'), // campo Sí/No de PCO: Privacidad → SMS Marketing

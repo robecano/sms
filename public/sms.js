@@ -11,13 +11,29 @@ const OPT_OUT_URL = 'is.gd/1baja'; // lleva a /b (también is.gd/hs_es e is.gd/b
 const optOutLine = () => OPT_OUT_URL; // ya dice «baja»: no hace falta escribirlo delante
 const smsBody = () => (smsDraft.optOut && smsDraft.text.trim() ? `${smsDraft.text.trim()}\n${optOutLine()}` : smsDraft.text);
 const smsSent = () => Object.assign(smsDraft, { text: '', optOut: false, later: false, when: '', csv: null, csvOk: false, list: smsDraft.list === 'csv' ? '' : smsDraft.list });
-/** Primera celda de cada fila de un CSV */
+/** Plantillas de partida: lo que va entre corchetes hay que rellenarlo */
+const TEMPLATES = [
+  ['Recordatorio del domingo', 'Hola {nombre}, te esperamos este domingo a las [hora] en [lugar]. ¡Nos vemos!'],
+  ['Invitación a un evento', 'Hola {nombre}, el [día] a las [hora] tenemos [evento] en [lugar]. Más info: [enlace]'],
+  ['Cambio de hora o lugar', 'Hola {nombre}, cambio importante: [evento] será el [día] a las [hora] en [lugar].'],
+  ['Aviso al equipo', 'Hola {nombre}, recuerda que este domingo sirves en [equipo]. Te esperamos a las [hora]. ¡Gracias!'],
+  ['Bienvenida', 'Hola {nombre}, gracias por venir a Hillsong. Nos encantaría volver a verte: [día] a las [hora] en [lugar].'],
+];
+/** Pide una segunda confirmación si el servidor dice que es de noche */
+async function askNight(call) {
+  try { return await call(false); } catch (ex) {
+    if (ex.ask !== 'night') throw ex;
+    if (!confirm('Es de noche (entre las 22:00 y las 8:00) y el SMS puede despertar a la gente. ¿Seguro que lo quieres a esa hora?')) throw Object.assign(new Error('No se ha enviado nada. Prográmalo para otra hora.'), { calm: true });
+    return call(true);
+  }
+}
+/** Primera celda (y la segunda, si hay nombres) de cada fila de un CSV */
 async function readCsvFile(file) {
   if (file.size > 900000) throw new Error('El archivo es demasiado grande');
   const bytes = new Uint8Array(await file.arrayBuffer());
   if (bytes[0] === 0x50 && bytes[1] === 0x4b) throw new Error('Es un archivo de Excel o Numbers. Ábrelo y guárdalo como CSV.');
   const text = new TextDecoder(bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : 'utf-8').decode(bytes);
-  const cells = text.split(/\r\n|\r|\n/).map((row) => row.split(/[;,\t]/)[0].replace(/["'=]/g, '').trim()).filter(Boolean);
+  const cells = text.split(/\r\n|\r|\n/).map((row) => row.split(/[;,\t]/).slice(0, 2).map((c) => c.replace(/["'=]/g, '').trim().slice(0, 60))).filter((c) => c[0]).map((c) => (c[1] ? c : c[0]));
   if (!cells.length) throw new Error('El archivo está vacío');
   return { name: file.name, cells };
 }
@@ -81,8 +97,9 @@ function smsForm(info, message) {
   const estimate = h('p', { class: 'small muted', 'aria-live': 'polite' });
   const count = () => {
     const t = smsText.clean(smsBody(), smsDraft.strip);
-    const m = smsText.measure(t);
-    counter.textContent = t ? `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${m.unicode ? ' (con tildes o emojis)' : ''}` : 'Aún no hay mensaje.';
+    const named = smsText.hasName(t);
+    const m = smsText.measure(smsText.withName(t, 'Mariajos')); // un nombre de 8 letras
+    counter.textContent = t ? `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${m.unicode ? ' (con tildes o emojis)' : ''}${named ? ', contando un nombre de 8 letras. Al revisar verás el total exacto' : ''}` : 'Aún no hay mensaje.';
     const list = info.lists.find((l) => l.id === smsDraft.list);
     const rows = smsDraft.list === 'csv' && smsDraft.csv?.cells.length;
     estimate.textContent = t && rows ? `Coste aproximado: como mucho ${eur(rows * m.parts * info.rate * info.price)} + IVA para las ${num(rows)} filas del archivo.` : t && list?.total ? `Coste aproximado: como mucho ${eur(list.total * m.parts * info.rate * info.price)} + IVA si llegara a las ${num(list.total)} personas de la lista. Al calcular verás el de tu ciudad y los que dieron permiso.` : '';
@@ -106,7 +123,7 @@ function smsForm(info, message) {
   const fixes = h('div', { class: 'fixes', role: 'status', 'aria-live': 'polite' });
   const fix = async () => {
     const before = area.value;
-    const partsOf = (t) => smsText.measure(smsText.clean(t, smsDraft.strip)).parts;
+    const partsOf = (t) => smsText.measure(smsText.withName(smsText.clean(t, smsDraft.strip), 'Mariajos')).parts;
     fixes.replaceChildren(h('span', { class: 'spinner' }), 'Corrigiendo…');
     area.readOnly = true;
     fixButton.disabled = true;
@@ -128,6 +145,54 @@ function smsForm(info, message) {
     area.readOnly = false;
     fixButton.disabled = false;
   };
+  // {nombre}: se pone donde está el cursor
+  const nameButton = h('button', { class: 'mini', type: 'button', onclick: () => {
+    area.setRangeText('{nombre}', area.selectionStart, area.selectionEnd, 'end');
+    setText(area.value);
+    fixes.replaceChildren();
+    area.focus();
+  } }, 'Añadir nombre');
+
+  // Mensajes guardados (de todo el equipo) y plantillas
+  let saved = info.templates;
+  const pick = h('select', { 'aria-label': 'Mensajes guardados y plantillas', onchange: () => {
+    const t = pick.value.startsWith('t') ? TEMPLATES[pick.value.slice(1)][1] : saved.find((x) => String(x.id) === pick.value)?.text;
+    if (t && (!area.value.trim() || area.value === t || confirm('¿Cambiar el mensaje que has escrito por este?'))) {
+      area.value = t;
+      setText(t);
+      fixes.replaceChildren();
+    }
+    showDelete();
+  } });
+  const showDelete = () => { deleteButton.hidden = !saved.find((x) => String(x.id) === pick.value)?.mine; };
+  const fillPick = (id = '') => {
+    pick.replaceChildren(h('option', { value: '' }, 'Usar un mensaje guardado…'),
+      saved.length ? h('optgroup', { label: 'Guardados' }, saved.map((t) => h('option', { value: t.id }, t.name))) : '',
+      h('optgroup', { label: 'Plantillas' }, TEMPLATES.map(([n], i) => h('option', { value: `t${i}` }, n))));
+    pick.value = String(id);
+    showDelete();
+  };
+  const saveButton = h('button', { class: 'mini', type: 'button', onclick: async () => {
+    if (!area.value.trim()) return toast('Escribe primero el mensaje');
+    const name = prompt('Nombre para este mensaje. Lo verá y podrá usar todo el equipo.', saved.find((x) => String(x.id) === pick.value)?.name || '');
+    if (!name?.trim()) return;
+    const save = (replace) => api('/sms/templates', { method: 'POST', body: { name, text: area.value, replace } });
+    try {
+      try { saved = await save(false); } catch (ex) {
+        if (ex.ask !== 'replace') throw ex;
+        if (!confirm(`Ya hay un mensaje llamado «${name.trim()}». ¿Lo cambio por este?`)) return;
+        saved = await save(true);
+      }
+      fillPick(saved.find((x) => x.name.toLowerCase() === name.trim().replace(/\s+/g, ' ').toLowerCase())?.id);
+      toast('Mensaje guardado');
+    } catch (ex) { toast(ex.message); }
+  } }, 'Guardar mensaje');
+  const deleteButton = h('button', { class: 'mini danger', type: 'button', hidden: true, onclick: async () => {
+    if (!confirm('¿Borrar este mensaje guardado para todo el equipo?')) return;
+    try { saved = await api(`/sms/templates/${pick.value}`, { method: 'DELETE' }); fillPick(); } catch (ex) { toast(ex.message); }
+  } }, 'Borrar guardado');
+  fillPick();
+
   const fixButton = h('button', { class: 'mini', type: 'button', onclick: fix }, 'Corregir texto');
   const body = () => ({ text: smsBody(), stripAccents: smsDraft.strip });
 
@@ -151,7 +216,7 @@ function smsForm(info, message) {
   } });
   const csvOk = h('input', { type: 'checkbox', checked: smsDraft.csvOk, onchange: () => { smsDraft.csvOk = csvOk.checked; } });
   const csvBox = h('fieldset', {}, h('legend', {}, 'Archivo CSV'),
-    h('label', {}, 'Una sola columna, con un móvil español en cada fila', csvFile, csvInfo),
+    h('label', {}, 'Una columna con un móvil español en cada fila. Si quieres usar {nombre}, pon los nombres en la segunda', csvFile, csvInfo),
     h('label', { class: 'check' }, csvOk, 'Estas personas han dado permiso para recibir SMS de la iglesia'),
     h('p', { class: 'small muted' }, 'Un CSV no dice quién ha dado permiso. Quien tenga «SMS Marketing» en No en Planning Center, o haya pedido la baja, queda fuera.'));
   const cityBox = h('label', {}, 'Ciudad', h('select', { disabled: !info.allCampuses, onchange: (e) => { smsDraft.campus = e.target.value === '?' ? null : e.target.value; } },
@@ -200,6 +265,7 @@ function smsForm(info, message) {
 
   const sub = `Hoy has enviado ${num(info.used)} de ${num(info.daily)} SMS · Saldo: ${info.credits === null ? 'no disponible' : `${num(info.credits)} créditos`}`;
   main.replaceChildren(h('div', { class: 'editor' }, smsHead(info.real, sub),
+    info.notices?.length ? h('ul', { class: 'alerts' }, info.notices.map((n) => h('li', {}, n.text, n.view === 'sms' ? null : [' ', h('a', { href: `#${n.view}` }, 'Ver')]))) : null,
     info.configured ? null : h('p', { class: 'note' }, 'Falta conectar LabsMobile: añade LABS_USER y LABS_TOKEN en Coolify.'),
     h('form', { class: 'form', onsubmit: calc },
       h('div', { class: 'row2' },
@@ -209,8 +275,9 @@ function smsForm(info, message) {
           info.lists.map((l) => h('option', { value: l.id, selected: l.id === smsDraft.list }, `${l.name}${l.total == null ? '' : ` (${num(l.total)})`}`)))),
         cityBox),
       csvBox,
+      h('div', { class: 'saved' }, pick, saveButton, deleteButton),
       h('label', {}, 'Mensaje', area, counter),
-      h('div', { class: 'fix' }, fixButton, h('span', { class: 'small muted' }, 'Opcional. Usa ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ': el texto se envía a ese servicio; no pongas datos personales.')),
+      h('div', { class: 'fix' }, nameButton, fixButton, h('span', { class: 'small muted' }, 'Opcional. Usa ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ': el texto se envía a ese servicio; no pongas datos personales.')),
       fixes,
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.strip, onchange: (e) => { smsDraft.strip = e.target.checked; count(); } }), 'Quitar tildes (caben 160 caracteres en vez de 70)'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.optOut, onchange: (e) => { smsDraft.optOut = e.target.checked; count(); } }), `Añadir el enlace de baja («${optOutLine()}», ${optOutLine().length + 1} caracteres)`),
@@ -230,7 +297,16 @@ function smsForm(info, message) {
       const v = prompt('Precio de cada crédito de LabsMobile, en euros y sin IVA. Está en tu última recarga: importe dividido entre créditos.', String(info.price).replace('.', ','));
       if (v === null) return;
       try { await api('/sms/price', { method: 'PUT', body: { eur: Number(v.trim().replace(',', '.')) } }); routeSms(); } catch (ex) { toast(ex.message); }
-    } }, `Precio por crédito: ${String(info.price).replace('.', ',')} €`)) : null));
+    } }, `Precio por crédito: ${String(info.price).replace('.', ',')} €`),
+    h('button', { class: 'btn btn-ghost', onclick: async () => {
+      const to = prompt(info.alerts.ready ? 'Email para los avisos de bajas, envíos programados que no salen y poco saldo.' : 'Email para los avisos. Ojo: aún no se puede enviar email, faltan los datos SMTP en Coolify.', info.alerts.email);
+      if (to === null) return;
+      try {
+        const r = await api('/sms/alerts', { method: 'PUT', body: { email: to } });
+        toast(r.sent ? `Email de prueba enviado a ${r.email}` : 'Guardado. Faltan los datos SMTP en Coolify.');
+        routeSms();
+      } catch (ex) { toast(ex.message); }
+    } }, info.alerts.ready ? `Avisos por email: ${info.alerts.email}` : 'Avisos por email: sin configurar')) : null));
   csvShow();
   count();
 }
@@ -253,7 +329,7 @@ function smsReview(id, c) {
       const at = new Date(smsDraft.when);
       err.hidden = true;
       try {
-        await api(`/sms/calc/${id}/schedule`, { method: 'POST', body: { confirm: confirmed, at: at.toISOString() } });
+        await askNight((night) => api(`/sms/calc/${id}/schedule`, { method: 'POST', body: { confirm: confirmed, at: at.toISOString(), night } }));
       } catch (ex) {
         err.textContent = ex.message;
         err.hidden = false;
@@ -268,8 +344,14 @@ function smsReview(id, c) {
     go.textContent = 'Enviando…';
     let r;
     try {
-      r = await api(`/sms/calc/${id}/send`, { method: 'POST', body: { confirm: confirmed } });
+      r = await askNight((night) => api(`/sms/calc/${id}/send`, { method: 'POST', body: { confirm: confirmed, night } }));
     } catch (ex) {
+      if (ex.calm) {
+        err.textContent = ex.message;
+        err.hidden = false;
+        cancel.disabled = false;
+        return refresh();
+      }
       // Sin respuesta de la web: puede que haya salido
       err.textContent = ex instanceof TypeError ? 'Se ha perdido la conexión. NO repitas el envío sin mirar antes «Programados e historial».' : ex.message;
       err.hidden = false;
@@ -287,7 +369,7 @@ function smsReview(id, c) {
       h('h2', {}, 'Revisa antes de enviar'),
       h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {},
         row('Lista', c.list), s.csv ? null : row('Ciudad', c.campus || 'Todas'), row('Lo recibirán', `${num(c.people)} de ${num(s.total)} ${s.csv ? 'filas' : 'personas'}`),
-        row('SMS', `${num(c.sms)} (${c.parts} por persona)`), row('Coste aproximado', `${eur(c.cost.eur)} + IVA (${num(c.cost.credits)} créditos)`), row('Saldo', c.credits === null ? 'No disponible' : `${num(c.credits)} créditos${c.credits < c.cost.credits ? `: faltan ${num(c.cost.credits - c.credits)}` : ''}`),
+        row('SMS', c.longer ? `${num(c.sms)}: ${c.parts} por persona, y uno más para ${num(c.longer)} con nombre largo` : `${num(c.sms)} (${c.parts} por persona)`), smsText.hasName(c.text) ? row('Nombre', c.unnamed ? `${num(c.unnamed)} sin nombre o con el móvil compartido: leerán «${smsText.NO_NAME}»` : 'Todos tienen nombre') : null, row('Coste aproximado', `${eur(c.cost.eur)} + IVA (${num(c.cost.credits)} créditos)`), row('Saldo', c.credits === null ? 'No disponible' : `${num(c.credits)} créditos${c.credits < c.cost.credits ? `: faltan ${num(c.cost.credits - c.credits)}` : ''}`),
         row('Fuera', s.csv ? `${num(s.off)} de baja, ${num(s.repeated)} repetidos, ${num(s.invalid)} que no son un móvil español${s.examples.length ? ` (por ejemplo: ${s.examples.join(', ')})` : ''}` : `${num(s.otherCampus)} de otra ciudad, ${num(s.noConsent)} sin permiso, ${num(s.noMobile)} sin móvil español, ${num(s.children)} menores, ${num(s.inactive)} inactivos, ${num(s.repeated)} repetidos${s.asked ? `, ${num(s.asked)} con la baja pedida` : ''}`)))),
       h('div', { class: 'creds' }, c.text),
       laterFields(() => refresh()),
@@ -305,13 +387,31 @@ const smsDelete = (path, question) => h('button', { class: 'mini danger', onclic
 } }, 'Borrar');
 
 /** Una fila que se adapta al ancho: título y estado arriba, texto, detalles y botón */
-const logItem = ({ title, state, bad, text, details, action }) => h('article', { class: 'log-item' },
+const logItem = ({ title, state, bad, text, details, action, extra }) => h('article', { class: 'log-item' },
   h('div', { class: 'log-body' },
     h('div', { class: 'reply-head' }, h('strong', {}, title), h('span', { class: `pill ${bad ? 'off' : ''}` }, state)),
     text ? h('p', { class: 'log-text' }, text) : null,
-    h('p', { class: 'muted small' }, details.filter(Boolean).join(' · '))),
+    h('p', { class: 'muted small' }, details.filter(Boolean).join(' · ')), extra),
   action);
-const smsCount = (s) => `${num(s.people * s.parts)} SMS`;
+const smsCount = (s) => `${num(s.sms)} SMS`;
+/** Entregas que ha confirmado LabsMobile, de momento */
+const smsDelivery = (s) => {
+  if (!s.delivered && !s.failed) return '';
+  const wait = s.people - s.delivered - s.failed;
+  return `${num(s.delivered)} entregados${s.failed ? `, ${num(s.failed)} no entregados` : ''}${wait > 0 ? `, ${num(wait)} sin confirmar` : ''}`;
+};
+const smsFailed = (s) => {
+  const box = h('div', {});
+  return [h('button', { class: 'mini', onclick: async (e) => {
+    e.target.disabled = true;
+    try {
+      const rows = await api(`/sms/history/${s.id}/failed`);
+      box.replaceChildren(rows.length ? h('ul', { class: 'failed' }, rows.map((r) => h('li', {}, showPhone(r.phone), r.detail ? ` · ${SMS_FAIL[r.detail] || r.detail}` : ''))) : h('p', { class: 'small muted' }, 'Los números se borran a los 30 días.'));
+      e.target.remove();
+    } catch (ex) { toast(ex.message); e.target.disabled = false; }
+  } }, 'Ver a quién no ha llegado'), box];
+};
+const SMS_FAIL = { BLOCKED: 'bloqueado', EXPIRED: 'apagado o sin cobertura demasiado tiempo', REJECTD: 'rechazado por el operador', UNDELIV: 'no se pudo entregar: puede que el número no exista', UNKNOWN: 'motivo desconocido' };
 
 function smsPlan(plan) {
   const state = (s) => (s.error ? `Se reintentará: ${s.error}` : s.status === 'working' ? 'Preparando' : 'Programado');
@@ -327,7 +427,7 @@ function smsPlan(plan) {
 function smsLog(log) {
   return h('section', { class: 'sms-log' }, h('h2', {}, 'Últimos envíos'),
     log.length ? h('div', { class: 'log' }, log.map((s) => logItem({
-      title: `${SMS_KIND[s.kind]} · ${fmtDate(s.created_at)}`, state: SMS_STATUS[s.status], bad: s.status === 'error' || s.status === 'unknown', text: s.text,
+      title: `${SMS_KIND[s.kind]} · ${fmtDate(s.created_at)}`, state: (s.status === 'accepted' && smsDelivery(s)) || SMS_STATUS[s.status], extra: s.failed ? smsFailed(s) : null, bad: s.status === 'error' || s.status === 'unknown', text: s.text,
       details: [s.list_name && smsWhere(s), smsCount(s), s.cost == null ? '' : `${eur(s.cost)} + IVA aprox.`, s.user_name, s.status === 'error' && s.response],
       action: s.status === 'sending' ? null : smsDelete(`/sms/history/${s.id}`, '¿Borrar este envío del historial? En LabsMobile seguirá constando.'),
     }))) : h('p', { class: 'muted' }, 'Todavía no hay ninguno.'));

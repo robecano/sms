@@ -4,6 +4,7 @@ const config = require('./src/config');
 const auth = require('./src/auth');
 const { db } = require('./src/db');
 const replies = require('./src/replies');
+const acks = require('./src/acks');
 
 const app = express();
 if (config.production) app.set('trust proxy', 1);
@@ -24,6 +25,12 @@ app.use((_req, res, next) => {
 app.post('/api/inbound/:token', (req, res) => {
   if (!replies.validToken(req.params.token)) return res.status(404).json({ error: 'No encontrado' });
   replies.receive(req.body);
+  res.json({ ok: true });
+});
+// Entregas: LabsMobile llama aquí una vez por móvil, con una firma propia de cada envío
+app.get('/api/ack/:id/:key', (req, res) => {
+  if (!acks.valid(req.params.id, req.params.key)) return res.status(404).json({ error: 'No encontrado' });
+  acks.receive(req.params.id, req.query);
   res.json({ ok: true });
 });
 // Baja pública: sin sesión, así que no necesita el control de origen (hay navegadores que no lo mandan bien).
@@ -116,7 +123,7 @@ app.use((err, _req, res, _next) => {
     return res.status(502).json({ error: err.message });
   }
   if (!err.status || err.status >= 500) console.error(err.status ? err.message : err);
-  res.status(err.status || 500).json({ error: err.status ? err.message : 'Error interno' });
+  res.status(err.status || 500).json({ error: err.status ? err.message : 'Error interno', ...(err.ask ? { ask: err.ask } : {}) });
 });
 
 // Administrador principal (ADMIN_EMAIL)
@@ -127,6 +134,11 @@ for (const [value, name] of [[config.adminEmail, 'ADMIN_EMAIL'], [config.adminPa
   if (!value) console.warn(`Falta ${name}`);
 }
 
-if (require.main === module) require('./src/sms').startScheduler();
+if (require.main === module) {
+  require('./src/sms').startScheduler();
+  require('./src/alerts').start();
+  acks.purge();
+  setInterval(acks.purge, 24 * 60 * 60 * 1000).unref();
+}
 if (require.main === module) app.listen(config.port, () => console.log(`SMS en http://localhost:${config.port}`));
 module.exports = { app };

@@ -26,7 +26,7 @@ async function api(path, opts = {}) {
   const out = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && path !== '/login') return showLogin(), new Promise(() => {});
-    throw new Error(out.error || 'Error');
+    throw Object.assign(new Error(out.error || 'Error'), { ask: out.ask });
   }
   return out;
 }

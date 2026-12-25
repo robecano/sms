@@ -26,7 +26,22 @@
     return { length, parts, unicode, max: parts === 1 ? one : parts * many };
   }
 
-  const api = { clean, measure };
+  // {nombre} se cambia por el nombre de cada persona
+  const NAME = /\{\s*nombre\s*\}/gi;
+  const NO_NAME = 'familia'; // para quien no tiene nombre o comparte móvil
+  const hasName = (text) => text.search(NAME) >= 0;
+  const withName = (text, name) => text.replace(NAME, () => name || NO_NAME);
+  /** Nombre listo para el SMS: sin letras que lo encarezcan, y con mayúsculas normales */
+  function cleanName(raw) {
+    let n = String(raw ?? '').normalize('NFC').replace(/[%{}]/g, '').replace(/\s+/g, ' ').trim();
+    const title = (w) => w.toLowerCase().replace(/(^|-)\S/g, (c) => c.toUpperCase());
+    n = n === n.toLowerCase() ? n.split(' ').map(title).join(' ') : n.split(' ').map((w) => (w.length > 1 && w === w.toUpperCase() ? title(w) : w)).join(' ');
+    n = [...n].map((c) => (GSM.has(c) ? c : c.normalize('NFD').replace(/[\u0300-\u036f]/g, ''))).filter((c) => [...c].every((x) => GSM.has(x))).join('').trim();
+    while (n.length > 25 && n.includes(' ')) n = n.slice(0, n.lastIndexOf(' '));
+    return n.slice(0, 25);
+  }
+
+  const api = { clean, measure, hasName, withName, cleanName, NAME, NO_NAME };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.smsText = api;
 })(this);
