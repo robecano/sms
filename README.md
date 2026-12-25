@@ -7,6 +7,8 @@ propios usuarios, su base de datos y sus claves.
   móvil español. Quedan fuera menores, perfiles inactivos y números repetidos.
 - **Antes de enviar** se ve a cuántas personas llega, cuántos SMS gasta y el saldo. En real hay que escribir el número
   de personas. Cada cálculo caduca a los 15 minutos y sirve para un solo envío.
+- **Corregir texto:** botón opcional que usa la API gratuita de LanguageTool. Solo se aplica lo seguro; nombres y dudas se
+  avisan. El texto sale a ese servicio, y sus condiciones piden el enlace visible y no hacer peticiones automáticas.
 - **Coste aproximado:** SMS × créditos por SMS a España (lo dice LabsMobile) × precio del crédito, sin IVA. El precio lo
   ajusta el administrador (0,045 € de inicio), porque depende del pack comprado.
 - **Programar:** a su hora se vuelve a leer la lista y a mirar modo, saldo y tope. No sale si la web está en otro modo, si la

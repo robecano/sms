@@ -27,6 +27,7 @@ module.exports = {
     user: process.env.LABS_USER || '',
     token: process.env.LABS_TOKEN || '',
   },
+  correctorBase: url(process.env.CORRECTOR_BASE_URL, 'https://api.languagetool.org'),
   smsSender: (process.env.SMS_SENDER || '').trim(), // vacío = el remitente por defecto de la cuenta
   smsConsentField: String(process.env.SMS_CONSENT_FIELD || '924396'), // campo Sí/No de PCO: Privacidad → SMS Marketing
 };

@@ -83,3 +83,5 @@ td .pill+.pill,td a+.pill{margin-left:6px}
 .log-item{display:flex;gap:14px;align-items:flex-start;justify-content:space-between;padding:14px 16px;border-bottom:1px solid var(--line)}.log-item:last-child{border-bottom:0}
 .log-body{min-width:0;flex:1;display:flex;flex-direction:column;gap:6px}.log-body p{margin:0}.log-text{white-space:pre-wrap;overflow-wrap:anywhere}
 .log .pill{margin-left:0;white-space:normal}.log .mini{flex:none}
+.fix{display:flex;gap:10px 12px;align-items:center;flex-wrap:wrap}.fix .small{flex:1;min-width:220px}.fix .mini{padding:8px 14px}
+.fixes{font-size:14px;border:1px solid var(--line);border-radius:var(--r);padding:12px 14px;display:flex;flex-direction:column;gap:8px;align-items:flex-start}.fixes:empty{display:none}.fixes p,.fixes ul{margin:0}.fixes ul{padding-left:18px}

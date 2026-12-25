@@ -1,6 +1,7 @@
 const express = require('express');
 const auth = require('./auth');
 const sms = require('./sms');
+const { correct } = require('./correct');
 
 const wrap = (fn) => (req, res, next) => Promise.resolve(fn(req, res)).catch(next);
 
@@ -17,6 +18,7 @@ module.exports = function smsRoutes() {
   r.delete('/scheduled/:id', (req, res) => res.json(sms.removeScheduled(req.user, req.params.id)));
   r.post('/calc/:id/schedule', (req, res) => res.json(sms.schedule(req.user, req.params.id, req.body)));
   r.put('/price', auth.requireAdmin, (req, res) => (sms.setPrice(req.body?.eur), res.json({ price: sms.price() })));
+  r.post('/correct', wrap(async (req, res) => res.json(await correct(req.body?.text))));
   r.post('/calc', wrap(async (req, res) => res.json(await sms.startCalc(req.user, req.body))));
   r.get('/calc/:id', wrap(async (req, res) => res.json(await sms.calcStatus(req.user, req.params.id))));
   r.post('/calc/:id/send', wrap(async (req, res) => res.json(await sms.send(req.user, req.params.id, req.body?.confirm))));

@@ -11,10 +11,12 @@ Object.assign(process.env, {
 const config = require('../src/config');
 const { createFakePco } = require('../test/fake-pco');
 const { createFakeLabs } = require('../test/fake-labs');
+const { createFakeCorrector } = require('../test/fake-corrector');
 
 (async () => {
   config.pco.base = await createFakePco().listen();
   config.labs.base = await createFakeLabs().listen();
+  config.correctorBase = await createFakeCorrector().listen();
   const { app } = require('../server');
   require('../src/db').db.prepare("INSERT INTO users (email, name, password_hash, sms_campus) VALUES ('sara@demo.es', 'Sara Gil', ?, 'Barcelona')").run(require('../src/auth').hashPassword('demodemo'));
   require('../src/sms').startScheduler();

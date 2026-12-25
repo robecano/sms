@@ -89,6 +89,35 @@ function smsForm(info, message) {
       err.hidden = false;
     } finally { controls.forEach((c) => { c.disabled = false; }); }
   };
+  // Corrector: cambia el texto, enseña qué ha tocado y se puede deshacer
+  const area = h('textarea', { rows: 6, maxlength: 2000, required: true, value: smsDraft.text, oninput: () => { setText(area.value); fixes.replaceChildren(); } });
+  const setText = (t) => { smsDraft.text = t; count(); };
+  const fixes = h('div', { class: 'fixes', role: 'status', 'aria-live': 'polite' });
+  const fix = async () => {
+    const before = area.value;
+    const partsOf = (t) => smsText.measure(smsText.clean(t, smsDraft.strip)).parts;
+    fixes.replaceChildren(h('span', { class: 'spinner' }), 'Corrigiendo…');
+    area.readOnly = true;
+    fixButton.disabled = true;
+    try {
+      const r = await api('/sms/correct', { method: 'POST', body: { text: before } });
+      area.value = r.text;
+      setText(r.text);
+      fixes.replaceChildren(...[
+        h('p', {}, r.changes.length ? `He cambiado ${r.changes.length === 1 ? '1 cosa' : `${r.changes.length} cosas`}:` : 'No he encontrado nada que cambiar.'),
+        r.changes.length ? h('ul', {}, r.changes.map(([a, b]) => h('li', {}, h('s', {}, a), ' → ', h('strong', {}, b)))) : null,
+        r.doubts.length ? h('p', {}, `Sin tocar, por si acaso: ${r.doubts.join(', ')}.`) : null,
+        r.changes.length && smsDraft.strip ? h('p', {}, 'Las tildes de á, í, ó y ú se quitan al enviar, porque tienes marcado «Quitar tildes».') : null,
+        partsOf(r.text) > partsOf(before) ? h('p', { class: 'error' }, 'Ojo: con los cambios el mensaje ocupa más SMS.') : null,
+        r.changes.length ? h('button', { class: 'mini', type: 'button', onclick: () => { area.value = before; setText(before); fixes.replaceChildren(); } }, 'Deshacer') : null,
+      ].filter(Boolean));
+    } catch (ex) {
+      fixes.replaceChildren(h('p', { class: 'error' }, ex.message));
+    }
+    area.readOnly = false;
+    fixButton.disabled = false;
+  };
+  const fixButton = h('button', { class: 'mini', type: 'button', onclick: fix }, 'Corregir texto');
   const body = () => ({ text: smsBody(), stripAccents: smsDraft.strip });
 
   const calc = (e) => {
@@ -138,7 +167,9 @@ function smsForm(info, message) {
         h('label', {}, 'Ciudad', h('select', { disabled: !info.allCampuses, onchange: (e) => { smsDraft.campus = e.target.value === '?' ? null : e.target.value; } },
           info.allCampuses ? [h('option', { value: '?' }, 'Elige una ciudad'), h('option', { value: '', selected: smsDraft.campus === '' }, 'Todas')] : null,
           info.campuses.map((c) => h('option', { value: c, selected: c === smsDraft.campus }, c))))),
-      h('label', {}, 'Mensaje', h('textarea', { rows: 6, maxlength: 2000, required: true, value: smsDraft.text, oninput: (e) => { smsDraft.text = e.target.value; count(); } }), counter),
+      h('label', {}, 'Mensaje', area, counter),
+      h('div', { class: 'fix' }, fixButton, h('span', { class: 'small muted' }, 'Opcional. Usa ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ': el texto se envía a ese servicio; no pongas datos personales.')),
+      fixes,
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.strip, onchange: (e) => { smsDraft.strip = e.target.checked; count(); } }), 'Quitar tildes (caben 160 caracteres en vez de 70)'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.optOut, onchange: (e) => { smsDraft.optOut = e.target.checked; count(); } }), `Añadir el enlace de baja («${optOutLine()}», ${optOutLine().length + 1} caracteres)`),
       laterFields(),

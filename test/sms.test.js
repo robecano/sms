@@ -151,6 +151,23 @@ test('SMS de principio a fin', async (t) => {
   assert.ok(log.every((r) => r.user_name === 'bcn') && !JSON.stringify(log).includes('34600100200'));
   assert.ok((await admin('/sms/history')).body.length >= log.length);
 
+  // ---------- Corrector ----------
+  const corrector = require('./fake-corrector').createFakeCorrector();
+  require('../src/config').correctorBase = await corrector.listen();
+  const fixed = async (text) => (await ana('/sms/correct', 'POST', { text })).body;
+  let f = await fixed('hola, este domigo hay reunion a las 11h en hillsong Kids. Vienes? Os esperamos!! Info is.gd/baja');
+  assert.strictEqual(f.text, 'Hola, este domingo hay reunión a las 11h en Hillsong Kids. ¿Vienes? ¡¡Os esperamos!! Info is.gd/baja');
+  assert.deepStrictEqual(f.doubts, ['Kids']);
+  f = await fixed('🎉 Haber si nos vemos. Marta, vienes?');
+  assert.strictEqual(f.text, '🎉 A ver si nos vemos. Marta, vienes?');
+  assert.strictEqual(f.doubts.length, 1);
+  assert.deepStrictEqual((await fixed('Mira https://x.es/?a=1! ¿Vale? Sí.')).changes, []);
+  assert.strictEqual((await ana('/sms/correct', 'POST', { text: ' ' })).status, 400);
+  corrector.state.down = true;
+  assert.strictEqual((await ana('/sms/correct', 'POST', { text: 'hola' })).status, 503);
+  assert.strictEqual((await fetch(`${base}/api/sms/correct`, { method: 'POST' })).status, 401);
+  corrector.close();
+
   // ---------- Coste, programados y borrar ----------
   const sms = require('../src/sms');
   const { db } = require('../src/db');
