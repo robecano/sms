@@ -171,6 +171,35 @@ test('SMS de principio a fin', async (t) => {
   assert.strictEqual(f.doubts.length, 1);
   assert.deepStrictEqual((await fixed('Mira https://x.es/?a=1! ¿Vale? Sí.')).changes, []);
   assert.strictEqual((await ana('/sms/correct', 'POST', { text: ' ' })).status, 400);
+  // Con IA: Mistral o Claude según la clave; si cambia un dato o falla, se usa el corrector sencillo
+  const { ai } = require('../src/config');
+  let reply = 'Tengo ganas de comer a las 11h, {nombre}. is.gd/1baja';
+  let asked;
+  const brain = require('node:http').createServer((req, res2) => {
+    let raw = '';
+    req.on('data', (d) => { raw += d; }).on('end', () => {
+      asked = { url: req.url, headers: req.headers, body: JSON.parse(raw) };
+      const t = `<sms>${reply}</sms>`;
+      res2.writeHead(reply ? 200 : 500).end(JSON.stringify(req.url === '/v1/messages' ? { content: [{ type: 'text', text: t }] } : { choices: [{ message: { content: t } }] }));
+    });
+  });
+  await new Promise((x) => brain.listen(0, '127.0.0.1', x));
+  ai.claudeBase = ai.mistralBase = `http://127.0.0.1:${brain.address().port}`;
+  const draft = 'Tengo ganas di comer a las 11h, {nombre}. is.gd/1baja';
+  ai.key = 'clave-mistral';
+  f = await fixed(draft);
+  assert.deepStrictEqual([f.text, f.changes, f.by, asked.url, asked.headers.authorization], [reply, [['di', 'de']], 'Mistral', '/v1/chat/completions', 'Bearer clave-mistral']);
+  ai.key = 'sk-ant-x';
+  f = await fixed(draft);
+  assert.deepStrictEqual([f.by, asked.url, asked.headers['x-api-key'], asked.body.model], ['Claude', '/v1/messages', 'sk-ant-x', 'claude-haiku-5-5']);
+  for (const wrong of ['Tengo ganas de comer a las 12h, {nombre}. is.gd/1baja', 'Tengo ganas de comer a las 11h, Ana. is.gd/1baja', `${reply} ${'bla '.repeat(30)}`, '']) {
+    reply = wrong;
+    f = await fixed(draft);
+    assert.deepStrictEqual([f.text, f.by], [draft, 'LanguageTool']);
+    assert.match(f.note, /no ha podido/);
+  }
+  ai.key = '';
+  brain.close();
   corrector.state.down = true;
   assert.strictEqual((await ana('/sms/correct', 'POST', { text: 'hola' })).status, 503);
   assert.strictEqual((await fetch(`${base}/api/sms/correct`, { method: 'POST' })).status, 401);

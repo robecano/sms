@@ -20,7 +20,8 @@ propios usuarios, su base de datos y sus claves.
 - **CSV:** en vez de una lista, un archivo de una columna con un móvil por fila (solo usuarios con todas las ciudades). Quien envía
   declara que hay permiso; se quitan los que tengan el campo en No en PCO y las bajas. Si se programa, los móviles se guardan
   hasta que sale o se cancela.
-- **Corregir texto:** botón opcional que usa la API gratuita de LanguageTool. Solo se aplica lo seguro; nombres y dudas se
+- **Corregir texto:** botón opcional. Con `AI_KEY` (de Mistral o de Claude) lo corrige una IA, que no puede cambiar enlaces, números
+  ni huecos. Sin clave, o si la IA falla, usa la API gratuita de LanguageTool. Solo se aplica lo seguro; nombres y dudas se
   avisan. El texto sale a ese servicio, y sus condiciones piden el enlace visible y no hacer peticiones automáticas.
 - **Coste aproximado:** SMS × créditos por SMS a España (lo dice LabsMobile) × precio del crédito, sin IVA. El precio lo
   ajusta el administrador (0,045 € de inicio), porque depende del pack comprado.

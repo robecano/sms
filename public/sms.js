@@ -126,6 +126,7 @@ function smsForm(info, message) {
       area.value = r.text;
       setText(r.text);
       fixes.replaceChildren(...[
+        r.note ? h('p', { class: 'error' }, r.note) : null,
         h('p', {}, r.changes.length ? `He cambiado ${r.changes.length === 1 ? '1 cosa' : `${r.changes.length} cosas`}:` : 'No he encontrado nada que cambiar.'),
         r.changes.length ? h('ul', {}, r.changes.map(([a, b]) => h('li', {}, h('s', {}, a), ' → ', h('strong', {}, b)))) : null,
         r.doubts.length ? h('p', {}, `Sin tocar, por si acaso: ${r.doubts.join(', ')}.`) : null,
@@ -263,7 +264,7 @@ function smsForm(info, message) {
       csvBox,
       h('div', { class: 'saved' }, pick, saveButton, h('a', { class: 'mini', href: '#templates' }, 'Editar plantillas')),
       h('label', {}, 'Mensaje', area, counter),
-      h('div', { class: 'fix' }, nameButton, fixButton, h('span', { class: 'small muted' }, 'Opcional. Usa ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ': el texto se envía a ese servicio; no pongas datos personales.')),
+      h('div', { class: 'fix' }, nameButton, fixButton, h('span', { class: 'small muted' }, info.ai ? `Opcional. Lo corrige una IA (${info.ai}): el texto se envía a ese servicio; no pongas datos personales. Lee el resultado antes de enviarlo.` : ['Opcional. Usa ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ': el texto se envía a ese servicio; no pongas datos personales.'])),
       fixes,
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.strip, onchange: (e) => { smsDraft.strip = e.target.checked; count(); } }), 'Quitar tildes (caben 160 caracteres en vez de 70)'),
       h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: smsDraft.optOut, onchange: (e) => { smsDraft.optOut = e.target.checked; count(); } }), `Añadir el enlace de baja («${optOutLine()}», ${optOutLine().length + 1} caracteres)`),

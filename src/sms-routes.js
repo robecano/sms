@@ -3,6 +3,7 @@ const auth = require('./auth');
 const sms = require('./sms');
 const { correct } = require('./correct');
 const templates = require('./templates');
+const ai = require('./ai');
 const alerts = require('./alerts');
 const backup = require('./backup');
 
@@ -16,7 +17,7 @@ module.exports = function smsRoutes() {
 
   r.get('/', wrap(async (req, res) => {
     const out = await sms.overview(req.user);
-    res.json({ ...out, templates: templates.list(req.user), ...(req.user.is_admin ? { notices: alerts.notices(out.credits), alerts: alerts.state(), backup: backup.last() } : {}) });
+    res.json({ ...out, templates: templates.list(req.user), ai: ai.name(), ...(req.user.is_admin ? { notices: alerts.notices(out.credits), alerts: alerts.state(), backup: backup.last() } : {}) });
   }));
   r.post('/templates', (req, res) => (templates.save(req.user, req.body), res.json(templates.list(req.user))));
   r.get('/templates', (req, res) => res.json(templates.list(req.user)));

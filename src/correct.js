@@ -1,5 +1,6 @@
-// Corrector del mensaje con la API gratuita de LanguageTool (20 peticiones por minuto; solo se usa al pulsar el botón).
+// Corrector del mensaje: con IA si hay clave (ver ai.js); si no, o si falla, con la API gratuita de LanguageTool (20 peticiones por minuto; solo se usa al pulsar el botón).
 const config = require('./config');
+const ai = require('./ai');
 const { limiter } = require('./auth');
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -87,6 +88,13 @@ async function correct(raw) {
   if (text.length > 2000) throw bad('El mensaje es demasiado largo');
   if (minute.blocked('all')) throw bad('El corrector se ha usado mucho en el último minuto. Espera un poco.', 429);
   minute.hit('all');
+  let note = '';
+  if (ai.name()) {
+    try { return await ai.correct(text); } catch (err) {
+      console.warn('IA:', err.message);
+      note = `${ai.name()} no ha podido corregirlo ahora. He usado el corrector sencillo, que solo ve faltas claras.`;
+    }
+  }
   let matches;
   try {
     const res = await fetch(`${config.correctorBase}/v2/check`, { method: 'POST', body: new URLSearchParams({ text, language: 'es' }), signal: AbortSignal.timeout(15000) });
@@ -99,7 +107,7 @@ async function correct(raw) {
   }
   const a = applyMatches(text, matches);
   const b = openMarks(a.text);
-  return { text: b.text, changes: [...a.changes, ...b.changes], doubts: [...new Set([...a.doubts, ...b.doubts])] };
+  return { text: b.text, changes: [...a.changes, ...b.changes], doubts: [...new Set([...a.doubts, ...b.doubts])], by: 'LanguageTool', note };
 }
 
 module.exports = { correct, applyMatches, openMarks };
