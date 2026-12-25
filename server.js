@@ -5,6 +5,7 @@ const auth = require('./src/auth');
 const { db } = require('./src/db');
 const replies = require('./src/replies');
 const acks = require('./src/acks');
+const backup = require('./src/backup');
 
 const app = express();
 if (config.production) app.set('trust proxy', 1);
@@ -108,6 +109,16 @@ app.post('/api/me/password', auth.requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
+// Copia de seguridad: solo el administrador principal
+app.get('/api/backup', auth.requireAuth, (req, res, next) => {
+  if (!isSuper(req.user)) throw bad('Solo para el administrador principal', 403);
+  const copy = backup.forDownload();
+  res.download(copy.file, copy.name, { headers: { 'Cache-Control': 'no-store' } }, (err) => {
+    copy.done();
+    if (err && !res.headersSent) next(err);
+  });
+});
+
 // Página pública de baja (enlace corto que puede ir en los SMS)
 app.get('/b', (_req, res) => res.sendFile(path.join(__dirname, 'public', 'b.html')));
 
@@ -137,6 +148,7 @@ for (const [value, name] of [[config.adminEmail, 'ADMIN_EMAIL'], [config.adminPa
 if (require.main === module) {
   require('./src/sms').startScheduler();
   require('./src/alerts').start();
+  backup.start();
   acks.purge();
   setInterval(acks.purge, 24 * 60 * 60 * 1000).unref();
 }

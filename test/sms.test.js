@@ -349,6 +349,23 @@ test('SMS de principio a fin', async (t) => {
   assert.strictEqual((await ana(`/sms/templates/${tpl.id}`, 'DELETE')).status, 200);
   assert.strictEqual((await admin(`/sms/templates/${(await one(admin, 'Bienvenida')).id}`, 'DELETE')).body.length, 4);
 
+  // ---------- Copia de seguridad ----------
+  assert.strictEqual((await ana('/backup')).status, 403);
+  assert.strictEqual((await fetch(`${base}/api/backup`)).status, 401);
+  const login = await fetch(`${base}/api/login`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{"email":"admin@x.es","password":"secreta"}' });
+  const file = await fetch(`${base}/api/backup`, { headers: { cookie: login.headers.get('set-cookie').split(';')[0] } });
+  assert.match(file.headers.get('content-disposition'), /sms-copia-.*\.db/);
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const tmp = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'prueba-'));
+  fs.writeFileSync(path.join(tmp, 'c.db'), Buffer.from(await file.arrayBuffer()));
+  const { DatabaseSync } = require('node:sqlite');
+  const copy = new DatabaseSync(path.join(tmp, 'c.db'));
+  for (const table of ['users', 'sms_sends', 'replies', 'templates']) assert.deepStrictEqual(copy.prepare(`SELECT * FROM ${table} ORDER BY id`).all(), db.prepare(`SELECT * FROM ${table} ORDER BY id`).all());
+  assert.strictEqual(copy.prepare("SELECT COUNT(*) AS n FROM settings WHERE key = 'session_secret'").get().n, 0);
+  copy.close();
+  fs.rmSync(tmp, { recursive: true });
+
   // ---------- Avisos ----------
   const alerts = require('../src/alerts');
   assert.strictEqual((await ana('/sms')).body.notices, undefined);

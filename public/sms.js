@@ -290,7 +290,8 @@ function smsForm(info, message) {
         toast(r.sent ? `Email de prueba enviado a ${r.email}` : 'Guardado. Faltan los datos SMTP en Coolify.');
         routeSms();
       } catch (ex) { toast(ex.message); }
-    } }, info.alerts.ready ? `Avisos por email: ${info.alerts.email}` : 'Avisos por email: sin configurar')) : null));
+    } }, info.alerts.ready ? `Avisos por email: ${info.alerts.email}` : 'Avisos por email: sin configurar'),
+    me.super ? h('a', { class: 'btn btn-ghost', href: '/api/backup', title: info.backup ? `Última copia automática: ${info.backup}` : 'La primera copia automática se hará esta noche' }, 'Descargar copia de seguridad') : null) : null));
   csvShow();
   count();
 }

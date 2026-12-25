@@ -13,6 +13,9 @@ propios usuarios, su base de datos y sus claves.
   Sin nombre, o con el móvil compartido, pone «familia». El total de SMS se cuenta persona a persona.
 - **Horario:** de 22:00 a 8:00 un envío real a una lista pide una segunda confirmación. Un reintento nunca sale de noche por su cuenta.
 - **Plantillas:** las usa todo el equipo; las edita o borra quien las creó o un administrador.
+- **Copia de seguridad:** una al día en `/app/data/backups` (se guardan 14) y un botón para descargarla (administrador principal).
+  Lleva móviles de bajas y contraseñas cifradas: guardarla en un sitio privado. Para restaurar: parar la app, borrar
+  `app.db-wal` y `app.db-shm`, poner el archivo como `/app/data/app.db` (del usuario `node`) y arrancar.
 - **Avisos:** en «Enviar» para los administradores, y por email si están `SMTP_HOST`, `SMTP_USER` y `SMTP_PASS`.
 - **CSV:** en vez de una lista, un archivo de una columna con un móvil por fila (solo usuarios con todas las ciudades). Quien envía
   declara que hay permiso; se quitan los que tengan el campo en No en PCO y las bajas. Si se programa, los móviles se guardan
