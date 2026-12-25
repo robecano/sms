@@ -65,6 +65,11 @@ function createFakePco() {
       const e164 = url.searchParams.get('where[search_phone_number_e164]');
       return page((e164 && !state.badSearch ? state.people.filter((p) => p.phone.replace(/\s/g, '') === e164) : state.people).map(person), included);
     }
+    if (url.pathname === '/people/v2/field_data') {
+      return page(state.people.filter((p) => String(p.sms) === url.searchParams.get('where[value]')).map((p) => ({ type: 'FieldDatum', id: `s${p.id}`, attributes: { value: String(p.sms) }, relationships: { field_definition: { data: { type: 'FieldDefinition', id: CONSENT_FIELD } }, customizable: { data: { type: 'Person', id: p.id } } } })));
+    }
+    const own = url.pathname.match(/^\/people\/v2\/people\/(\d+)\/phone_numbers$/);
+    if (own) return page(state.people.filter((p) => p.id === own[1] && p.phone).map((p) => ({ type: 'PhoneNumber', id: `t${p.id}`, attributes: { number: p.phone } })));
     if (url.pathname === '/people/v2/campuses') return page(campusResources);
     if (url.pathname === '/people/v2/lists') return page(state.lists.map((l) => ({ type: 'List', id: l.id, attributes: { name: l.name, total_people: l.members.length } })));
     const list = state.lists.find((l) => url.pathname === `/people/v2/lists/${l.id}/people`);

@@ -9,6 +9,7 @@ const app = express();
 if (config.production) app.set('trust proxy', 1);
 app.disable('x-powered-by');
 app.use('/api/inbound', express.json({ limit: '20kb', type: () => true })); // venga con el tipo que venga
+app.use('/api/sms/calc', express.json({ limit: '1mb' })); // puede llevar los móviles de un CSV
 app.use(express.json({ limit: '20kb' }));
 app.use((_req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');

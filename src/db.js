@@ -83,6 +83,9 @@ if (!sendCols.includes('cost')) db.exec('ALTER TABLE sms_sends ADD COLUMN cost R
 // phone: solo en las pruebas programadas; se borra con la fila al enviarse
 if (!db.prepare('PRAGMA table_info(sms_scheduled)').all().some((c) => c.name === 'phone')) db.exec("ALTER TABLE sms_scheduled ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
 
+// phones: solo en los programados con CSV (JSON); se borra con la fila al enviarse o cancelarse
+if (!db.prepare('PRAGMA table_info(sms_scheduled)').all().some((c) => c.name === 'phones')) db.exec("ALTER TABLE sms_scheduled ADD COLUMN phones TEXT NOT NULL DEFAULT ''");
+
 // source: 'sms' = contestó al SMS; 'web' = pidió la baja en /b
 if (!db.prepare('PRAGMA table_info(replies)').all().some((c) => c.name === 'source')) db.exec("ALTER TABLE replies ADD COLUMN source TEXT NOT NULL DEFAULT 'sms'");
 

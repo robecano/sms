@@ -1,7 +1,7 @@
 const crypto = require('crypto');
 const config = require('./config');
 const { db } = require('./db');
-const { getAll, attrs, relId } = require('./pco');
+const { request, getAll, attrs, relId } = require('./pco');
 const { clean, measure } = require('../public/text');
 
 const bad = (msg, status = 400) => Object.assign(new Error(msg), { status });
@@ -174,19 +174,68 @@ async function readRecipients(listId, campus) {
   if (phones.length > MAX_PEOPLE) throw bad(`Son más de ${MAX_PEOPLE} personas. Elige una ciudad o una lista más pequeña.`);
   return { phones, stats };
 }
+// ---------- CSV: una columna con un móvil por fila ----------
+
+/** Móviles que no deben recibir nada: «SMS Marketing» en No en Planning Center, y bajas pedidas o hechas en la web */
+async function blockedPhones() {
+  const { data } = await getAll('/people/v2/field_data', { 'where[field_definition_id]': config.smsConsentField, 'where[value]': 'false' });
+  const ids = [...new Set(data.filter((f) => relId(f, 'field_definition') === config.smsConsentField && String(attrs(f).value).trim().toLowerCase() !== 'true').map((f) => relId(f, 'customizable')).filter(Boolean))];
+  const blocked = new Set();
+  for (let i = 0; i < ids.length; i += 5) {
+    const found = await Promise.all(ids.slice(i, i + 5).map((id) => request('GET', `/people/v2/people/${id}/phone_numbers`, { query: { per_page: 100 } }).catch((err) => {
+      if (err.status === 404) return { data: [] }; // el perfil ya no existe
+      throw err;
+    })));
+    for (const t of found.flatMap((r) => r.data || [])) for (const n of [attrs(t).number, attrs(t).e164]) if (spanishMobile(n)) blocked.add(spanishMobile(n));
+  }
+  for (const r of db.prepare("SELECT phone FROM replies WHERE (source = 'web' AND status = 'new') OR status = 'inactive'").all()) blocked.add(r.phone);
+  return blocked;
+}
+
+/** Celdas del CSV → móviles sin repetir y sin bajas. La primera fila puede ser un título. */
+async function readCsv(cells) {
+  const rows = cells.map((c) => String(c ?? '').trim().slice(0, 60)).filter(Boolean);
+  if (rows.length && !/\d/.test(rows[0])) rows.shift();
+  const stats = { csv: true, total: rows.length, invalid: 0, repeated: 0, off: 0, examples: [] };
+  const all = new Set();
+  for (const cell of rows) {
+    const phone = /[a-z]/i.test(cell) ? null : spanishMobile(cell.replace(/[.,]0+$/, ''));
+    if (!phone) { stats.invalid++; if (stats.examples.length < 5) stats.examples.push(cell); } else if (all.has(phone)) stats.repeated++;
+    else all.add(phone);
+  }
+  if (!all.size) throw bad('No hay ningún móvil español en el archivo. Tiene que haber un número por fila, en la primera columna.');
+  if (all.size > MAX_PEOPLE) throw bad(`El archivo tiene más de ${MAX_PEOPLE} móviles. Divídelo en varios.`);
+  const blocked = await blockedPhones();
+  const phones = [...all].filter((p) => !blocked.has(p));
+  stats.off = all.size - phones.length;
+  if (!phones.length) throw bad('Todos los móviles del archivo están de baja');
+  return { phones, stats };
+}
+
 const pcoError = (err) => (err.status && err.message ? err.message : 'No se pudo leer Planning Center. Prueba otra vez.');
 
 async function startCalc(user, body) {
   const { text, m } = readMessage(body);
-  const list = (await catalog()).lists.find((l) => l.id === String(body?.list || ''));
-  if (!list) throw bad('Elige una lista');
-  if (!user.sms_campus && typeof body?.campus !== 'string') throw bad('Elige una ciudad');
-  const campus = user.sms_campus || body.campus; // vacío = todas
+  const csv = body?.list === 'csv';
+  let list;
+  let campus = '';
+  if (csv) {
+    // En un CSV no se sabe la ciudad: solo para quien puede enviar a todas
+    if (user.sms_campus) throw bad('Solo puede enviar a un CSV quien tiene todas las ciudades', 403);
+    if (!Array.isArray(body.phones) || !body.phones.length) throw bad('Elige un archivo CSV');
+    if (body.consent !== true) throw bad('Marca que estas personas han dado permiso');
+    list = { id: 'csv', name: `CSV: ${String(body.fileName || 'archivo').replace(/[\r\n]/g, ' ').slice(0, 80)}` };
+  } else {
+    list = (await catalog()).lists.find((l) => l.id === String(body?.list || ''));
+    if (!list) throw bad('Elige una lista');
+    if (!user.sms_campus && typeof body?.campus !== 'string') throw bad('Elige una ciudad');
+    campus = user.sms_campus || body.campus; // vacío = todas
+  }
   if ([...calcs.values()].some((c) => c.userId === user.id && c.state === 'working')) throw bad('Ya hay un cálculo en marcha. Espera a que termine.', 409);
   const id = crypto.randomUUID();
   const calc = { userId: user.id, at: Date.now(), state: 'working', listId: list.id, list: list.name, campus, text, m, real: isReal() };
   calcs.set(id, calc);
-  readRecipients(list.id, campus)
+  (csv ? readCsv(body.phones) : readRecipients(list.id, campus))
     .then((found) => Object.assign(calc, { state: 'ready', at: Date.now(), ...found }))
     .catch((err) => Object.assign(calc, { state: 'error', at: Date.now(), error: pcoError(err) }));
   return { id };
@@ -301,14 +350,14 @@ function futureTime(at) {
   return when;
 }
 
-/** Guarda el envío para más tarde. Los móviles no se guardan: se vuelve a leer la lista a la hora de enviar. */
+/** Guarda el envío para más tarde. Los móviles no se guardan (salvo los de un CSV): se vuelve a leer la lista a la hora de enviar. */
 function schedule(user, id, { confirm, at } = {}) {
   const c = confirmed(user, id, confirm);
   const when = futureTime(at);
   const sms = c.phones.length * c.m.parts;
   if (c.real && sms > user.sms_daily) throw bad(`Superas tu tope diario: ${user.sms_daily} SMS`);
-  db.prepare('INSERT INTO sms_scheduled (user_id, user_name, real, list_id, list_name, campus, text, people, parts, send_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-    .run(user.id, user.name || user.email, c.real ? 1 : 0, c.listId, c.list, c.campus, c.text, c.phones.length, c.m.parts, when);
+  db.prepare('INSERT INTO sms_scheduled (user_id, user_name, real, list_id, list_name, campus, text, people, parts, send_at, phones) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+    .run(user.id, user.name || user.email, c.real ? 1 : 0, c.listId, c.list, c.campus, c.text, c.phones.length, c.m.parts, when, c.listId === 'csv' ? JSON.stringify(c.phones) : '');
   calcs.delete(String(id));
   return { ok: true };
 }
@@ -343,7 +392,7 @@ async function runOne(row) {
   };
   if (Date.now() > row.send_at + LATE_MS) return fail(row.error || 'La web estaba parada a esa hora');
   try {
-    const { phones } = row.phone ? { phones: [row.phone] } : await readRecipients(row.list_id, row.campus);
+    const { phones } = row.phone ? { phones: [row.phone] } : row.phones ? await readCsv(JSON.parse(row.phones)) : await readRecipients(row.list_id, row.campus);
     const m = measure(row.text);
     const check = () => {
       // Se mira todo otra vez justo antes: usuario, modo y topes de ahora

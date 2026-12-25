@@ -5,12 +5,22 @@ const num = (n) => Number(n).toLocaleString('es-ES');
 const eur = (n) => Number(n).toLocaleString('es-ES', { style: 'currency', currency: 'EUR' });
 const SMS_KIND = { real: 'Envío', test: 'Prueba', simulated: 'Simulado' };
 const SMS_STATUS = { accepted: 'Aceptado', error: 'No enviado', unknown: 'Sin respuesta', sending: 'Enviando' };
-let smsDraft = { list: '', campus: null, text: '', strip: true, optOut: false, phone: '', later: false, when: '' };
+let smsDraft = { list: '', campus: null, text: '', strip: true, optOut: false, phone: '', later: false, when: '', csv: null, csvOk: false };
 // El enlace de baja solo se añade si se marca, y se desmarca después de cada envío
 const OPT_OUT_URL = 'is.gd/1baja'; // lleva a /b (también is.gd/hs_es e is.gd/bajahs)
 const optOutLine = () => OPT_OUT_URL; // ya dice «baja»: no hace falta escribirlo delante
 const smsBody = () => (smsDraft.optOut && smsDraft.text.trim() ? `${smsDraft.text.trim()}\n${optOutLine()}` : smsDraft.text);
-const smsSent = () => Object.assign(smsDraft, { text: '', optOut: false, later: false, when: '' });
+const smsSent = () => Object.assign(smsDraft, { text: '', optOut: false, later: false, when: '', csv: null, csvOk: false, list: smsDraft.list === 'csv' ? '' : smsDraft.list });
+/** Primera celda de cada fila de un CSV */
+async function readCsvFile(file) {
+  if (file.size > 900000) throw new Error('El archivo es demasiado grande');
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b) throw new Error('Es un archivo de Excel o Numbers. Ábrelo y guárdalo como CSV.');
+  const text = new TextDecoder(bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : 'utf-8').decode(bytes);
+  const cells = text.split(/\r\n|\r|\n/).map((row) => row.split(/[;,\t]/)[0].replace(/["'=]/g, '').trim()).filter(Boolean);
+  if (!cells.length) throw new Error('El archivo está vacío');
+  return { name: file.name, cells };
+}
 const LATER_HELP = 'A esa hora se vuelve a leer la lista: quien se haya dado de baja no lo recibe.';
 /** Casilla y fecha para programar. Sale igual al escribir y al revisar, y comparte lo elegido. */
 function laterFields(onchange = () => {}) {
@@ -74,7 +84,8 @@ function smsForm(info, message) {
     const m = smsText.measure(t);
     counter.textContent = t ? `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${m.unicode ? ' (con tildes o emojis)' : ''}` : 'Aún no hay mensaje.';
     const list = info.lists.find((l) => l.id === smsDraft.list);
-    estimate.textContent = t && list?.total ? `Coste aproximado: como mucho ${eur(list.total * m.parts * info.rate * info.price)} + IVA si llegara a las ${num(list.total)} personas de la lista. Al calcular verás el de tu ciudad y los que dieron permiso.` : '';
+    const rows = smsDraft.list === 'csv' && smsDraft.csv?.cells.length;
+    estimate.textContent = t && rows ? `Coste aproximado: como mucho ${eur(rows * m.parts * info.rate * info.price)} + IVA para las ${num(rows)} filas del archivo.` : t && list?.total ? `Coste aproximado: como mucho ${eur(list.total * m.parts * info.rate * info.price)} + IVA si llegara a las ${num(list.total)} personas de la lista. Al calcular verás el de tu ciudad y los que dieron permiso.` : '';
   };
   if (!info.allCampuses) smsDraft.campus = info.campuses[0];
 
@@ -120,10 +131,41 @@ function smsForm(info, message) {
   const fixButton = h('button', { class: 'mini', type: 'button', onclick: fix }, 'Corregir texto');
   const body = () => ({ text: smsBody(), stripAccents: smsDraft.strip });
 
+  // CSV en vez de lista
+  const csvInfo = h('span', { class: 'small', role: 'status' });
+  const csvShow = () => {
+    const on = smsDraft.list === 'csv';
+    csvBox.hidden = !on;
+    cityBox.hidden = on;
+    csvInfo.textContent = smsDraft.csv ? `${smsDraft.csv.name}: ${num(smsDraft.csv.cells.length)} filas leídas` : '';
+  };
+  const csvFile = h('input', { type: 'file', accept: '.csv,.txt,text/csv,text/plain', onchange: async () => {
+    if (!csvFile.files[0]) return;
+    smsDraft.csv = null;
+    smsDraft.csvOk = csvOk.checked = false;
+    let problem = '';
+    try { smsDraft.csv = await readCsvFile(csvFile.files[0]); } catch (ex) { problem = ex.message; }
+    csvShow();
+    if (problem) csvInfo.textContent = problem;
+    count();
+  } });
+  const csvOk = h('input', { type: 'checkbox', checked: smsDraft.csvOk, onchange: () => { smsDraft.csvOk = csvOk.checked; } });
+  const csvBox = h('fieldset', {}, h('legend', {}, 'Archivo CSV'),
+    h('label', {}, 'Una sola columna, con un móvil español en cada fila', csvFile, csvInfo),
+    h('label', { class: 'check' }, csvOk, 'Estas personas han dado permiso para recibir SMS de la iglesia'),
+    h('p', { class: 'small muted' }, 'Un CSV no dice quién ha dado permiso. Quien tenga «SMS Marketing» en No en Planning Center, o haya pedido la baja, queda fuera.'));
+  const cityBox = h('label', {}, 'Ciudad', h('select', { disabled: !info.allCampuses, onchange: (e) => { smsDraft.campus = e.target.value === '?' ? null : e.target.value; } },
+    info.allCampuses ? [h('option', { value: '?' }, 'Elige una ciudad'), h('option', { value: '', selected: smsDraft.campus === '' }, 'Todas')] : null,
+    info.campuses.map((c) => h('option', { value: c, selected: c === smsDraft.campus }, c))));
+
   const calc = (e) => {
     e.preventDefault();
-    run(e.submitter, 'Leyendo Planning Center… Las listas grandes tardan un par de minutos.', async () => {
-      const { id } = await api('/sms/calc', { method: 'POST', body: { ...body(), list: smsDraft.list, campus: smsDraft.campus } });
+    const csv = smsDraft.list === 'csv';
+    run(e.submitter, csv ? 'Mirando las bajas en Planning Center…' : 'Leyendo Planning Center… Las listas grandes tardan un par de minutos.', async () => {
+      if (csv && !smsDraft.csv) throw new Error('Elige un archivo CSV');
+      if (csv && !smsDraft.csvOk) throw new Error('Marca que estas personas han dado permiso');
+      const who = csv ? { list: 'csv', phones: smsDraft.csv.cells, fileName: smsDraft.csv.name, consent: true } : { list: smsDraft.list, campus: smsDraft.campus };
+      const { id } = await api('/sms/calc', { method: 'POST', body: { ...body(), ...who } });
       for (;;) {
         await new Promise((r) => setTimeout(r, 1500));
         if (currentView() !== 'sms') return;
@@ -161,12 +203,12 @@ function smsForm(info, message) {
     info.configured ? null : h('p', { class: 'note' }, 'Falta conectar LabsMobile: añade LABS_USER y LABS_TOKEN en Coolify.'),
     h('form', { class: 'form', onsubmit: calc },
       h('div', { class: 'row2' },
-        h('label', {}, 'Lista', h('select', { required: true, onchange: (e) => { smsDraft.list = e.target.value; count(); } },
+        h('label', {}, 'Lista', h('select', { required: true, onchange: (e) => { smsDraft.list = e.target.value; csvShow(); count(); } },
           h('option', { value: '' }, 'Elige una lista'),
+          info.allCampuses ? h('option', { value: 'csv', selected: smsDraft.list === 'csv' }, 'Importar un archivo CSV…') : null,
           info.lists.map((l) => h('option', { value: l.id, selected: l.id === smsDraft.list }, `${l.name}${l.total == null ? '' : ` (${num(l.total)})`}`)))),
-        h('label', {}, 'Ciudad', h('select', { disabled: !info.allCampuses, onchange: (e) => { smsDraft.campus = e.target.value === '?' ? null : e.target.value; } },
-          info.allCampuses ? [h('option', { value: '?' }, 'Elige una ciudad'), h('option', { value: '', selected: smsDraft.campus === '' }, 'Todas')] : null,
-          info.campuses.map((c) => h('option', { value: c, selected: c === smsDraft.campus }, c))))),
+        cityBox),
+      csvBox,
       h('label', {}, 'Mensaje', area, counter),
       h('div', { class: 'fix' }, fixButton, h('span', { class: 'small muted' }, 'Opcional. Usa ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ': el texto se envía a ese servicio; no pongas datos personales.')),
       fixes,
@@ -189,6 +231,7 @@ function smsForm(info, message) {
       if (v === null) return;
       try { await api('/sms/price', { method: 'PUT', body: { eur: Number(v.trim().replace(',', '.')) } }); routeSms(); } catch (ex) { toast(ex.message); }
     } }, `Precio por crédito: ${String(info.price).replace('.', ',')} €`)) : null));
+  csvShow();
   count();
 }
 
@@ -243,9 +286,9 @@ function smsReview(id, c) {
     h('div', { class: 'card form' },
       h('h2', {}, 'Revisa antes de enviar'),
       h('div', { class: 'tablewrap' }, h('table', {}, h('tbody', {},
-        row('Lista', c.list), row('Ciudad', c.campus || 'Todas'), row('Lo recibirán', `${num(c.people)} de ${num(s.total)} personas`),
+        row('Lista', c.list), s.csv ? null : row('Ciudad', c.campus || 'Todas'), row('Lo recibirán', `${num(c.people)} de ${num(s.total)} ${s.csv ? 'filas' : 'personas'}`),
         row('SMS', `${num(c.sms)} (${c.parts} por persona)`), row('Coste aproximado', `${eur(c.cost.eur)} + IVA (${num(c.cost.credits)} créditos)`), row('Saldo', c.credits === null ? 'No disponible' : `${num(c.credits)} créditos${c.credits < c.cost.credits ? `: faltan ${num(c.cost.credits - c.credits)}` : ''}`),
-        row('Fuera', `${num(s.otherCampus)} de otra ciudad, ${num(s.noConsent)} sin permiso, ${num(s.noMobile)} sin móvil español, ${num(s.children)} menores, ${num(s.inactive)} inactivos, ${num(s.repeated)} repetidos${s.asked ? `, ${num(s.asked)} con la baja pedida` : ''}`)))),
+        row('Fuera', s.csv ? `${num(s.off)} de baja, ${num(s.repeated)} repetidos, ${num(s.invalid)} que no son un móvil español${s.examples.length ? ` (por ejemplo: ${s.examples.join(', ')})` : ''}` : `${num(s.otherCampus)} de otra ciudad, ${num(s.noConsent)} sin permiso, ${num(s.noMobile)} sin móvil español, ${num(s.children)} menores, ${num(s.inactive)} inactivos, ${num(s.repeated)} repetidos${s.asked ? `, ${num(s.asked)} con la baja pedida` : ''}`)))),
       h('div', { class: 'creds' }, c.text),
       laterFields(() => refresh()),
       c.real ? h('label', {}, `Para confirmar, escribe el número de personas: ${c.people}`, typed) : null,
@@ -253,7 +296,7 @@ function smsReview(id, c) {
   scrollTo(0, 0);
 }
 
-const smsWhere = (s) => [s.list_name, s.list_name ? s.campus || 'Todas' : ''].filter(Boolean).join(' · ') || '—';
+const smsWhere = (s) => [s.list_name, s.list_name && !s.list_name.startsWith('CSV: ') ? s.campus || 'Todas' : ''].filter(Boolean).join(' · ') || '—';
 const smsDelete = (path, question) => h('button', { class: 'mini danger', onclick: async (e) => {
   if (!confirm(question)) return;
   e.target.disabled = true;

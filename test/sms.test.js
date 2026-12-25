@@ -249,6 +249,31 @@ test('SMS de principio a fin', async (t) => {
   assert.deepStrictEqual(labs.state.sent.at(-1).recipient, [{ msisdn: '34600100200' }]);
   assert.strictEqual((await otro('/sms/history')).body[0].kind, 'test');
   assert.strictEqual((await plan(otro)).length, 0);
+  // ---------- CSV ----------
+  const no = P.find((x) => !x.sms && x.phone);
+  const csv = { ...msg, campus: undefined, list: 'csv', fileName: 'x.csv', consent: true, phones: ['Teléfono', '600 200 300', '34600200300', '+34 600 200 301', '600200302.0', '931234567', '3,46E+10', no.phone] };
+  assert.strictEqual((await calc(ana, csv)).status, 403);
+  assert.strictEqual((await calc(admin, { ...csv, consent: false })).status, 400);
+  assert.strictEqual((await calc(admin, { ...csv, phones: [] })).status, 400);
+  assert.match((await calc(admin, { ...csv, phones: ['Hola', 'x'] })).body.error, /ningún móvil/);
+  assert.match((await calc(admin, { ...csv, phones: [no.phone] })).body.error, /de baja/);
+  c = await calc(admin, csv);
+  assert.deepStrictEqual([c.body.people, c.body.stats], [3, { csv: true, total: 7, invalid: 2, repeated: 1, off: 1, examples: ['931234567', '3,46E+10'] }]);
+  count = labs.state.sent.length;
+  assert.strictEqual((await admin(`/sms/calc/${c.id}/send`, 'POST', { confirm: 3 })).status, 200);
+  assert.deepStrictEqual(labs.state.sent.at(-1).recipient.map((r) => r.msisdn), ['34600200300', '34600200301', '34600200302']);
+  // Programado: respeta una baja pedida después, y los móviles no se quedan guardados ni se enseñan
+  c = await calc(admin, csv);
+  assert.strictEqual((await admin(`/sms/calc/${c.id}/schedule`, 'POST', { confirm: 3, at: soon() })).status, 200);
+  assert.ok(!JSON.stringify(await plan(admin)).includes('600200300'));
+  await fetch(`${base}/api/baja`, { method: 'POST', body: new URLSearchParams({ phone: '600200301' }) });
+  due();
+  await sms.runDue();
+  assert.deepStrictEqual(labs.state.sent.at(-1).recipient.map((r) => r.msisdn), ['34600200300', '34600200302']);
+  assert.strictEqual(db.prepare('SELECT COUNT(*) AS n FROM sms_scheduled').get().n, 0);
+  db.exec("DELETE FROM replies WHERE phone = '34600200301'");
+  // Un archivo grande cabe
+  assert.strictEqual((await calc(admin, { ...csv, phones: Array.from({ length: 9000 }, (_, i) => `+34 61${String(1000000 + i)}`) })).body.people, 9000);
   // Borrar del historial no devuelve tope diario
   const { used } = (await ana('/sms')).body;
   const last = (await ana('/sms/history')).body.find((x) => x.status === 'accepted');
