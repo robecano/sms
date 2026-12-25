@@ -18,6 +18,8 @@ module.exports = function smsRoutes() {
     res.json({ ...out, templates: templates.list(req.user), ...(req.user.is_admin ? { notices: alerts.notices(out.credits), alerts: alerts.state() } : {}) });
   }));
   r.post('/templates', (req, res) => (templates.save(req.user, req.body), res.json(templates.list(req.user))));
+  r.get('/templates', (req, res) => res.json(templates.list(req.user)));
+  r.put('/templates/:id', (req, res) => (templates.edit(req.user, req.params.id, req.body), res.json(templates.list(req.user))));
   r.delete('/templates/:id', (req, res) => (templates.remove(req.user, req.params.id), res.json(templates.list(req.user))));
   r.put('/alerts', auth.requireAdmin, wrap(async (req, res) => res.json(await alerts.setEmail(req.body?.email))));
   r.get('/history/:id/failed', (req, res) => res.json(sms.failedPhones(req.user, req.params.id)));

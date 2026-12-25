@@ -28,9 +28,9 @@ function notices(credits) {
 
 let transport;
 async function mail(to, subject, text) {
-  transport ||= nodemailer.createTransport({ host: config.smtp.host, port: config.smtp.port, secure: config.smtp.port === 465, requireTLS: config.smtp.port !== 465 && !config.smtp.plain, // plain: solo en las pruebas
+  transport ||= nodemailer.createTransport({ name: new URL(config.publicUrl).hostname, host: config.smtp.host, port: config.smtp.port, secure: config.smtp.port === 465, requireTLS: config.smtp.port !== 465 && !config.smtp.plain, // plain: solo en las pruebas
     auth: { user: config.smtp.user, pass: config.smtp.pass }, connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 20000 });
-  await transport.sendMail({ from: { name: 'SMS Hillsong', address: config.smtp.from || config.smtp.user }, to, subject, text });
+  await transport.sendMail({ from: { name: 'Web de SMS de Hillsong', address: config.smtp.from || config.smtp.user }, to, subject, text, headers: { 'Auto-Submitted': 'auto-generated' } });
 }
 
 /** Envía por email solo lo nuevo desde la última vez */
@@ -44,7 +44,7 @@ async function check() {
   }
   const fresh = now.filter((n) => (typeof n.mark === 'number' ? n.mark > Number(get(`alerted_${n.type}`) || 0) : get(`alerted_${n.type}`) !== n.mark));
   if (!fresh.length) return;
-  await mail(email(), `SMS: ${fresh.length === 1 ? fresh[0].text.replace(/[.:].*$/, '') : `${fresh.length} avisos`}`, `${fresh.map((n) => `- ${n.text}`).join('\n')}\n\nMíralo en ${config.publicUrl}\n`);
+  await mail(email(), fresh.length === 1 ? fresh[0].text.replace(/[.:].*$/, '') : `${fresh.length} avisos de la web de SMS`, `Hola:\n\nLa web de SMS tiene algo pendiente de revisar.\n\n${fresh.map((n) => `- ${n.text}`).join('\n')}\n\nPuedes verlo en ${config.publicUrl}\n\nRecibes este correo porque tu dirección está puesta para los avisos de esa web.\n`);
   for (const n of fresh) set(`alerted_${n.type}`, n.mark);
 }
 
@@ -54,7 +54,7 @@ async function setEmail(value) {
   set('alert_email', to);
   if (!ready()) return { ...state(), sent: false };
   try {
-    await mail(to, 'SMS: prueba de avisos', `Los avisos de ${config.publicUrl} llegarán a este email.\n`);
+    await mail(to, 'Prueba de los avisos de la web de SMS', `Hola:\n\nEste correo es una prueba. Los avisos de ${config.publicUrl} (bajas pendientes, envíos programados que no salen y poco saldo) llegarán a esta dirección.\n\nSi lo has encontrado en «No deseado», márcalo como «No es spam».\n`);
   } catch (err) {
     console.warn('Email:', err.message);
     throw bad('Guardado, pero no se pudo enviar el email de prueba. Revisa los datos SMTP en Coolify.', 502);

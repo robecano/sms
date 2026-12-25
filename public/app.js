@@ -66,7 +66,7 @@ function shell() {
   root.replaceChildren(
     h('header', { class: 'nav' },
       h('div', { class: 'who' }, h('a', { class: 'brand', href: '#sms' }, 'SMS ', h('span', {}, '· Hillsong')),
-        h('nav', { class: 'links' }, link('sms', 'Enviar'), link('log', 'Programados'), me.is_admin ? [link('replies', 'Respuestas'), link('users', 'Usuarios')] : null, me.super ? null : link('password', 'Contraseña'))),
+        h('nav', { class: 'links' }, link('sms', 'Enviar'), link('log', 'Programados'), link('templates', 'Plantillas'), me.is_admin ? [link('replies', 'Respuestas'), link('users', 'Usuarios')] : null, me.super ? null : link('password', 'Contraseña'))),
       h('div', { class: 'who' }, h('span', { class: 'email' }, me.email),
         h('button', { class: 'btn btn-ghost', onclick: async () => { await api('/logout', { method: 'POST' }); showLogin(); } }, 'Salir'))),
     main);
@@ -96,7 +96,7 @@ function showPassword() {
 
 const currentView = () => {
   const v = location.hash.slice(1).split('/')[0];
-  return ((v === 'users' || v === 'replies') && me?.is_admin) || v === 'log' || (v === 'password' && !me?.super) ? v : 'sms';
+  return ((v === 'users' || v === 'replies') && me?.is_admin) || v === 'log' || v === 'templates' || (v === 'password' && !me?.super) ? v : 'sms';
 };
 function route() {
   if (!me) return;
@@ -105,6 +105,7 @@ function route() {
   if (view === 'users') return routeUsers();
   if (view === 'replies') return routeReplies();
   if (view === 'log') return routeLog();
+  if (view === 'templates') return routeTemplates();
   if (view === 'password') return showPassword();
   return routeSms();
 }

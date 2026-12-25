@@ -330,16 +330,24 @@ test('SMS de principio a fin', async (t) => {
   assert.strictEqual((await admin(`/sms/calc/${c.id}/send`, 'POST', { confirm: 3, night: true })).status, 200);
   config.quiet = [24, 0];
 
-  // ---------- Mensajes guardados ----------
-  assert.strictEqual((await ana('/sms/templates', 'POST', { name: 'Domingo', text: 'Hola' })).body[0].mine, true);
+  // ---------- Plantillas ----------
+  const tpls = async (call) => (await call('/sms/templates')).body;
+  const one = async (call, name) => (await tpls(call)).find((x) => x.name === name);
+  assert.deepStrictEqual([(await tpls(admin)).length, (await tpls(admin)).every((x) => x.mine), (await tpls(ana)).some((x) => x.mine)], [5, true, false]);
+  assert.strictEqual((await ana('/sms/templates', 'POST', { name: 'Domingo', text: 'Hola' })).status, 200);
+  const tpl = await one(ana, 'Domingo');
+  assert.deepStrictEqual([tpl.mine, (await one(otro, 'Domingo')).mine], [true, false]);
   assert.strictEqual((await otro('/sms/templates', 'POST', { name: 'domingo', text: 'Otro', replace: true })).status, 409);
   res = await ana('/sms/templates', 'POST', { name: 'DOMINGO', text: 'Nuevo' });
   assert.deepStrictEqual([res.status, res.body.ask], [409, 'replace']);
-  assert.strictEqual((await ana('/sms/templates', 'POST', { name: 'domingo', text: 'Nuevo', replace: true })).body[0].text, 'Nuevo');
-  const [tpl] = (await otro('/sms')).body.templates;
-  assert.deepStrictEqual([tpl.name, tpl.mine], ['Domingo', false]);
+  assert.strictEqual((await ana('/sms/templates', 'POST', { name: 'domingo', text: 'Nuevo', replace: true })).status, 200);
+  assert.strictEqual((await one(ana, 'Domingo')).text, 'Nuevo');
+  const edit = (call, body) => call(`/sms/templates/${tpl.id}`, 'PUT', body).then((x) => x.status);
+  assert.deepStrictEqual([await edit(otro, { name: 'X', text: 'x' }), await edit(ana, { name: 'bienvenida', text: 'x' }), await edit(ana, { name: '', text: 'x' }), await edit(ana, { name: 'DOMINGO', text: 'a' }), await edit(admin, { name: 'Domingos', text: 'b' })], [404, 409, 400, 200, 200]);
+  assert.strictEqual((await one(ana, 'Domingos')).text, 'b');
   assert.strictEqual((await otro(`/sms/templates/${tpl.id}`, 'DELETE')).status, 404);
-  assert.deepStrictEqual((await ana(`/sms/templates/${tpl.id}`, 'DELETE')).body, []);
+  assert.strictEqual((await ana(`/sms/templates/${tpl.id}`, 'DELETE')).status, 200);
+  assert.strictEqual((await admin(`/sms/templates/${(await one(admin, 'Bienvenida')).id}`, 'DELETE')).body.length, 4);
 
   // ---------- Avisos ----------
   const alerts = require('../src/alerts');

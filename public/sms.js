@@ -11,14 +11,6 @@ const OPT_OUT_URL = 'is.gd/1baja'; // lleva a /b (también is.gd/hs_es e is.gd/b
 const optOutLine = () => OPT_OUT_URL; // ya dice «baja»: no hace falta escribirlo delante
 const smsBody = () => (smsDraft.optOut && smsDraft.text.trim() ? `${smsDraft.text.trim()}\n${optOutLine()}` : smsDraft.text);
 const smsSent = () => Object.assign(smsDraft, { text: '', optOut: false, later: false, when: '', csv: null, csvOk: false, list: smsDraft.list === 'csv' ? '' : smsDraft.list });
-/** Plantillas de partida: lo que va entre corchetes hay que rellenarlo */
-const TEMPLATES = [
-  ['Recordatorio del domingo', 'Hola {nombre}, te esperamos este domingo a las [hora] en [lugar]. ¡Nos vemos!'],
-  ['Invitación a un evento', 'Hola {nombre}, el [día] a las [hora] tenemos [evento] en [lugar]. Más info: [enlace]'],
-  ['Cambio de hora o lugar', 'Hola {nombre}, cambio importante: [evento] será el [día] a las [hora] en [lugar].'],
-  ['Aviso al equipo', 'Hola {nombre}, recuerda que este domingo sirves en [equipo]. Te esperamos a las [hora]. ¡Gracias!'],
-  ['Bienvenida', 'Hola {nombre}, gracias por venir a Hillsong. Nos encantaría volver a verte: [día] a las [hora] en [lugar].'],
-];
 /** Pide una segunda confirmación si el servidor dice que es de noche */
 async function askNight(call) {
   try { return await call(false); } catch (ex) {
@@ -153,44 +145,36 @@ function smsForm(info, message) {
     area.focus();
   } }, 'Añadir nombre');
 
-  // Mensajes guardados (de todo el equipo) y plantillas
+  // Plantillas del equipo; se editan y borran en su pestaña
   let saved = info.templates;
-  const pick = h('select', { 'aria-label': 'Mensajes guardados y plantillas', onchange: () => {
-    const t = pick.value.startsWith('t') ? TEMPLATES[pick.value.slice(1)][1] : saved.find((x) => String(x.id) === pick.value)?.text;
-    if (t && (!area.value.trim() || area.value === t || confirm('¿Cambiar el mensaje que has escrito por este?'))) {
+  const picked = () => saved.find((x) => String(x.id) === pick.value);
+  const pick = h('select', { 'aria-label': 'Plantillas', onchange: () => {
+    const t = picked()?.text;
+    if (t && (!area.value.trim() || area.value === t || confirm('¿Cambiar el mensaje que has escrito por esta plantilla?'))) {
       area.value = t;
       setText(t);
       fixes.replaceChildren();
     }
-    showDelete();
   } });
-  const showDelete = () => { deleteButton.hidden = !saved.find((x) => String(x.id) === pick.value)?.mine; };
   const fillPick = (id = '') => {
-    pick.replaceChildren(h('option', { value: '' }, 'Usar un mensaje guardado…'),
-      saved.length ? h('optgroup', { label: 'Guardados' }, saved.map((t) => h('option', { value: t.id }, t.name))) : '',
-      h('optgroup', { label: 'Plantillas' }, TEMPLATES.map(([n], i) => h('option', { value: `t${i}` }, n))));
+    pick.replaceChildren(h('option', { value: '' }, 'Usar una plantilla…'), ...saved.map((t) => h('option', { value: t.id }, t.name)));
     pick.value = String(id);
-    showDelete();
   };
   const saveButton = h('button', { class: 'mini', type: 'button', onclick: async () => {
     if (!area.value.trim()) return toast('Escribe primero el mensaje');
-    const name = prompt('Nombre para este mensaje. Lo verá y podrá usar todo el equipo.', saved.find((x) => String(x.id) === pick.value)?.name || '');
+    const name = prompt('Nombre de la plantilla. La verá y podrá usar todo el equipo.', picked()?.mine ? picked().name : '');
     if (!name?.trim()) return;
     const save = (replace) => api('/sms/templates', { method: 'POST', body: { name, text: area.value, replace } });
     try {
       try { saved = await save(false); } catch (ex) {
         if (ex.ask !== 'replace') throw ex;
-        if (!confirm(`Ya hay un mensaje llamado «${name.trim()}». ¿Lo cambio por este?`)) return;
+        if (!confirm(`Ya hay una plantilla llamada «${name.trim()}». ¿La cambio por este mensaje?`)) return;
         saved = await save(true);
       }
       fillPick(saved.find((x) => x.name.toLowerCase() === name.trim().replace(/\s+/g, ' ').toLowerCase())?.id);
-      toast('Mensaje guardado');
+      toast('Plantilla guardada');
     } catch (ex) { toast(ex.message); }
-  } }, 'Guardar mensaje');
-  const deleteButton = h('button', { class: 'mini danger', type: 'button', hidden: true, onclick: async () => {
-    if (!confirm('¿Borrar este mensaje guardado para todo el equipo?')) return;
-    try { saved = await api(`/sms/templates/${pick.value}`, { method: 'DELETE' }); fillPick(); } catch (ex) { toast(ex.message); }
-  } }, 'Borrar guardado');
+  } }, 'Guardar como plantilla');
   fillPick();
 
   const fixButton = h('button', { class: 'mini', type: 'button', onclick: fix }, 'Corregir texto');
@@ -275,7 +259,7 @@ function smsForm(info, message) {
           info.lists.map((l) => h('option', { value: l.id, selected: l.id === smsDraft.list }, `${l.name}${l.total == null ? '' : ` (${num(l.total)})`}`)))),
         cityBox),
       csvBox,
-      h('div', { class: 'saved' }, pick, saveButton, deleteButton),
+      h('div', { class: 'saved' }, pick, saveButton, h('a', { class: 'mini', href: '#templates' }, 'Editar plantillas')),
       h('label', {}, 'Mensaje', area, counter),
       h('div', { class: 'fix' }, nameButton, fixButton, h('span', { class: 'small muted' }, 'Opcional. Usa ', h('a', { href: 'https://languagetool.org', target: '_blank', rel: 'noopener' }, 'LanguageTool'), ': el texto se envía a ese servicio; no pongas datos personales.')),
       fixes,
