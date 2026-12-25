@@ -91,7 +91,9 @@ function smsForm(info, message) {
     const t = smsText.clean(smsBody(), smsDraft.strip);
     const named = smsText.hasName(t);
     const m = smsText.measure(smsText.withName(t, 'Mariajos')); // un nombre de 8 letras
-    counter.textContent = t ? `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${m.unicode ? ' (con tildes o emojis)' : ''}${named ? ', contando un nombre de 8 letras. Al revisar verás el total exacto' : ''}` : 'Aún no hay mensaje.';
+    const why = m.unicode ? [...new Set([...t].filter((c) => smsText.measure(c).unicode))].slice(0, 5).join(' ') : '';
+    const limit = m.unicode ? ` El límite es 70 y no 160 por: ${why}` : smsDraft.strip ? '' : ' Si pones á, í, ó, ú o un emoji, el límite baja a 70.';
+    counter.textContent = t ? `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${named ? ', contando un nombre de 8 letras. Al revisar verás el total exacto' : ''}.${limit}` : `Aún no hay mensaje.${smsDraft.strip ? ' Caben 160 caracteres en un SMS.' : ' Caben 70 caracteres en un SMS si lleva tildes, y 160 si no.'}`;
     const list = info.lists.find((l) => l.id === smsDraft.list);
     const rows = smsDraft.list === 'csv' && smsDraft.csv?.cells.length;
     estimate.textContent = t && rows ? `Coste aproximado: como mucho ${eur(rows * m.parts * info.rate * info.price)} + IVA para las ${num(rows)} filas del archivo.` : t && list?.total ? `Coste aproximado: como mucho ${eur(list.total * m.parts * info.rate * info.price)} + IVA si llegara a las ${num(list.total)} personas de la lista. Al calcular verás el de tu ciudad y los que dieron permiso.` : '';
