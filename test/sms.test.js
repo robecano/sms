@@ -196,6 +196,10 @@ test('SMS de principio a fin', async (t) => {
   ai.key = 'sk-ant-x';
   f = await fixed(draft);
   assert.deepStrictEqual([f.by, asked.url, asked.headers['x-api-key'], asked.body.model], ['Claude', '/v1/messages', 'sk-ant-x', 'claude-haiku-5-5']);
+  reply = 'A ver si hay ganas de domingo';
+  f = await fixed('Haber si hay ganas di domigo');
+  assert.ok(asked.body.messages.at(-1).content.includes('A ver si hay ganas di domingo'), 'la IA recibe las faltas claras ya corregidas');
+  assert.deepStrictEqual(f.changes, [['Haber', 'A ver'], ['di domigo', 'de domingo']]);
   for (const wrong of ['Tengo ganas de comer a las 12h, {nombre}. is.gd/1baja', 'Tengo ganas de comer a las 11h, Ana. is.gd/1baja', `${reply} ${'bla '.repeat(30)}`, '']) {
     reply = wrong;
     f = await fixed(draft);

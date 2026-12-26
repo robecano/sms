@@ -1,4 +1,5 @@
-// Corrector del mensaje: con IA si hay clave (ver ai.js); si no, o si falla, con la API gratuita de LanguageTool (20 peticiones por minuto; solo se usa al pulsar el botón).
+// Corrector del mensaje: la API gratuita de LanguageTool (20 peticiones por minuto; solo se usa al pulsar el botón)
+// y después, si hay clave, una IA (ver ai.js).
 const config = require('./config');
 const ai = require('./ai');
 const { limiter } = require('./auth');
@@ -82,32 +83,34 @@ function openMarks(text) {
   return { text: out + text.slice(start), changes, doubts };
 }
 
+async function basic(text) {
+  const res = await fetch(`${config.correctorBase}/v2/check`, { method: 'POST', body: new URLSearchParams({ text, language: 'es' }), signal: AbortSignal.timeout(10000) });
+  if (!res.ok) throw new Error(`LanguageTool respondió ${res.status}`);
+  const { matches } = await res.json();
+  if (!Array.isArray(matches)) throw new Error('Respuesta rara de LanguageTool');
+  const a = applyMatches(text, matches);
+  const b = openMarks(a.text);
+  return { text: b.text, changes: [...a.changes, ...b.changes], doubts: [...new Set([...a.doubts, ...b.doubts])] };
+}
+
 async function correct(raw) {
   const text = String(raw ?? '');
   if (!text.trim()) throw bad('Escribe primero el mensaje');
   if (text.length > 2000) throw bad('El mensaje es demasiado largo');
   if (minute.blocked('all')) throw bad('El corrector se ha usado mucho en el último minuto. Espera un poco.', 429);
   minute.hit('all');
+  // Primero las faltas claras (LanguageTool) y después la IA, que ve el sentido. Si una falla, vale la otra.
+  let simple = null;
+  try { simple = await basic(text); } catch (err) { console.warn('Corrector:', err.message); }
   let note = '';
   if (ai.name()) {
-    try { return await ai.correct(text); } catch (err) {
+    try { return await ai.correct(text, simple?.text); } catch (err) {
       console.warn('IA:', err.message);
       note = `${ai.name()} no ha podido corregirlo ahora. He usado el corrector sencillo, que solo ve faltas claras.`;
     }
   }
-  let matches;
-  try {
-    const res = await fetch(`${config.correctorBase}/v2/check`, { method: 'POST', body: new URLSearchParams({ text, language: 'es' }), signal: AbortSignal.timeout(15000) });
-    if (!res.ok) throw new Error(`LanguageTool respondió ${res.status}`);
-    ({ matches } = await res.json());
-    if (!Array.isArray(matches)) throw new Error('Respuesta rara de LanguageTool');
-  } catch (err) {
-    console.warn('Corrector:', err.message);
-    throw bad(DOWN, 503);
-  }
-  const a = applyMatches(text, matches);
-  const b = openMarks(a.text);
-  return { text: b.text, changes: [...a.changes, ...b.changes], doubts: [...new Set([...a.doubts, ...b.doubts])], by: 'LanguageTool', note };
+  if (!simple) throw bad(DOWN, 503);
+  return { ...simple, by: 'LanguageTool', note };
 }
 
 module.exports = { correct, applyMatches, openMarks };
