@@ -522,4 +522,4 @@ function failedPhones(user, id) {
   return acks.failed(id);
 }
 
-module.exports = { failedPhones, balance, schedule, scheduleTest, scheduled, removeScheduled, removeSend, runDue, startScheduler, setPrice, price, catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };
+module.exports = { failedPhones, balance, rate, schedule, scheduleTest, scheduled, removeScheduled, removeSend, runDue, startScheduler, setPrice, price, catalog, overview, startCalc, calcStatus, send, sendTest, history, isReal, setReal, spanishMobile, _test: { spanishMobile, pickRecipients } };

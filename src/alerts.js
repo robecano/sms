@@ -14,7 +14,7 @@ const email = () => get('alert_email') || config.adminEmail;
 const state = () => ({ ready: ready(), email: email() });
 
 /** Lo que necesita atención ahora. `mark` cambia cuando hay algo nuevo: así no se repite el mismo email. */
-function notices(credits) {
+function notices(credits, rate = 1) {
   const out = [];
   const off = db.prepare("SELECT COUNT(*) AS n, MAX(id) AS last FROM replies WHERE status = 'new'").get();
   if (off.n) out.push({ type: 'replies', mark: off.last, view: 'replies', text: off.n === 1 ? 'Hay 1 baja o respuesta sin gestionar.' : `Hay ${off.n} bajas o respuestas sin gestionar.` });
@@ -23,6 +23,23 @@ function notices(credits) {
   const retry = db.prepare("SELECT id, error FROM sms_scheduled WHERE error != '' ORDER BY id DESC LIMIT 1").get();
   if (retry) out.push({ type: 'retry', mark: retry.id, view: 'log', text: `Un envío programado se está reintentando: ${retry.error}.` });
   if (credits !== null && credits !== undefined && credits < LOW_CREDITS) out.push({ type: 'credits', mark: 'low', view: 'sms', text: `Queda poco saldo en LabsMobile: ${credits} créditos.` });
+  if (credits !== null && credits !== undefined) out.push(...shortages(credits, rate));
+  return out;
+}
+
+const num = (n) => n.toLocaleString('es-ES', { useGrouping: 'always', maximumFractionDigits: 2 });
+const WHEN = new Intl.DateTimeFormat('es-ES', { timeZone: config.tz, weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' });
+/** Programados reales para los que no va a llegar el saldo, contando antes los que salen primero */
+function shortages(credits, rate) {
+  let need = 0;
+  const out = [];
+  for (const s of db.prepare("SELECT id, list_name, phone, send_at, COALESCE(sms, people * parts) AS sms FROM sms_scheduled WHERE real = 1 AND status = 'pending' ORDER BY send_at, id").all()) {
+    need += s.sms * rate;
+    const missing = Math.ceil(need - credits);
+    if (missing <= 0) continue;
+    // Se avisa al programarlo y otra vez el día antes
+    out.push({ type: `short-${s.id}`, mark: s.send_at - Date.now() < 24 * 60 * 60000 ? 'day' : 'soon', view: 'log', text: `${missing === 1 ? 'Falta 1 crédito' : `Faltan ${num(missing)} créditos`} para el envío del ${WHEN.format(s.send_at)} (${s.phone ? 'prueba' : s.list_name}). Recarga en LabsMobile antes de esa hora.` });
+  }
   return out;
 }
 
@@ -37,14 +54,16 @@ async function mail(to, subject, text) {
 async function check() {
   if (!ready() || !email()) return;
   const credits = await sms.balance();
-  const now = notices(credits);
+  const now = notices(credits, await sms.rate());
+  // Los que ya no faltan se olvidan: si vuelve a faltar saldo, se vuelve a avisar
+  if (credits !== null) for (const { key } of db.prepare("SELECT key FROM settings WHERE key LIKE 'alerted_short-%'").all()) if (!now.some((n) => `alerted_${n.type}` === key)) db.prepare('DELETE FROM settings WHERE key = ?').run(key);
   for (const type of ['replies', 'failed', 'retry', 'credits']) {
     if (type === 'credits' && credits === null) continue; // no se sabe
     if (!now.some((n) => n.type === type) && type !== 'failed' && type !== 'replies') db.prepare('DELETE FROM settings WHERE key = ?').run(`alerted_${type}`);
   }
   const fresh = now.filter((n) => (typeof n.mark === 'number' ? n.mark > Number(get(`alerted_${n.type}`) || 0) : get(`alerted_${n.type}`) !== n.mark));
   if (!fresh.length) return;
-  await mail(email(), fresh.length === 1 ? fresh[0].text.replace(/[.:].*$/, '') : `${fresh.length} avisos de la web de SMS`, `Hola:\n\nLa web de SMS tiene algo pendiente de revisar.\n\n${fresh.map((n) => `- ${n.text}`).join('\n')}\n\nPuedes verlo en ${config.publicUrl}\n\nRecibes este correo porque tu dirección está puesta para los avisos de esa web.\n`);
+  await mail(email(), fresh.length === 1 ? fresh[0].text.replace(/ \([^)]*\)/, '').replace(/[.:](\s.*)?$/s, '') : `${fresh.length} avisos de la web de SMS`, `Hola:\n\nLa web de SMS tiene algo pendiente de revisar.\n\n${fresh.map((n) => `- ${n.text}`).join('\n')}\n\nPuedes verlo en ${config.publicUrl}\n\nRecibes este correo porque tu dirección está puesta para los avisos de esa web.\n`);
   for (const n of fresh) set(`alerted_${n.type}`, n.mark);
 }
 

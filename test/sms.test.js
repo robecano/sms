@@ -436,6 +436,33 @@ test('SMS de principio a fin', async (t) => {
   labs.state.credits = 20;
   await alerts.check();
   assert.strictEqual(mails.length, 3, 'vuelve a avisar si vuelve a bajar');
+  // Programados sin saldo: email al programar, otro el día antes, y se olvida al recargar
+  labs.state.credits = 104;
+  db.exec('DELETE FROM sms_scheduled');
+  const days = (n) => new Date(Date.now() + n * 86400000).toISOString();
+  for (const at of [days(3), days(2)]) {
+    c = await calc(admin, { ...csv, phones: Array.from({ length: 100 }, (_, i) => String(600300000 + i)) });
+    assert.strictEqual((await admin(`/sms/calc/${c.id}/schedule`, 'POST', { confirm: 100, at })).status, 200);
+  }
+  const short = async () => (await admin('/sms')).body.notices.filter((n) => n.type.startsWith('short'));
+  assert.match((await short()).map((n) => n.text).join('|'), /^Faltan 96 créditos para el envío del .* \(CSV: x\.csv\)\. Recarga/);
+  await alerts.check();
+  await alerts.check();
+  assert.strictEqual(mails.length, 4);
+  assert.match(mails[3].replace(/=\n/g, ''), /96 cr/);
+  db.prepare("UPDATE sms_scheduled SET send_at = ? WHERE send_at = (SELECT MAX(send_at) FROM sms_scheduled)").run(Date.now() + 5 * 3600000);
+  db.prepare("UPDATE sms_scheduled SET send_at = ? WHERE send_at = (SELECT MAX(send_at) FROM sms_scheduled)").run(Date.now() + 6 * 3600000);
+  await alerts.check();
+  await alerts.check();
+  assert.strictEqual(mails.length, 5, 'otro el día antes');
+  labs.state.credits = 200;
+  await alerts.check();
+  assert.strictEqual((await short()).length, 0);
+  labs.state.credits = 150;
+  await alerts.check();
+  assert.strictEqual(mails.length, 6);
+  db.exec('DELETE FROM sms_scheduled');
+
   labs.state.credits = 50000;
   smtp.close();
 

@@ -16,7 +16,7 @@ propios usuarios, su base de datos y sus claves.
 - **Copia de seguridad:** una al día en `/app/data/backups` (se guardan 14) y un botón para descargarla (administrador principal).
   Lleva móviles de bajas y contraseñas cifradas: guardarla en un sitio privado. Para restaurar: parar la app, borrar
   `app.db-wal` y `app.db-shm`, poner el archivo como `/app/data/app.db` (del usuario `node`) y arrancar.
-- **Avisos:** en «Enviar» para los administradores, y por email si están `SMTP_HOST`, `SMTP_USER` y `SMTP_PASS`.
+- **Avisos:** (bajas, programados que no salen, poco saldo y saldo que faltará para lo programado, al programar y el día antes) en «Enviar» para los administradores, y por email si están `SMTP_HOST`, `SMTP_USER` y `SMTP_PASS`.
 - **CSV:** en vez de una lista, un archivo de una columna con un móvil por fila (solo usuarios con todas las ciudades). Quien envía
   declara que hay permiso; se quitan los que tengan el campo en No en PCO y las bajas. Si se programa, los móviles se guardan
   hasta que sale o se cancela.
