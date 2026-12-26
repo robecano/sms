@@ -92,8 +92,13 @@ function smsForm(info, message) {
     const named = smsText.hasName(t);
     const m = smsText.measure(smsText.withName(t, 'Mariajos')); // un nombre de 8 letras
     const why = m.unicode ? [...new Set([...t].filter((c) => smsText.measure(c).unicode))].slice(0, 5).join(' ') : '';
-    const limit = m.unicode ? ` El límite es 70 y no 160 por: ${why}` : smsDraft.strip ? '' : ' Si pones á, í, ó, ú o un emoji, el límite baja a 70.';
-    counter.textContent = t ? `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${named ? ', contando un nombre de 8 letras. Al revisar verás el total exacto' : ''}.${limit}` : `Aún no hay mensaje.${smsDraft.strip ? ' Caben 160 caracteres en un SMS.' : ' Caben 70 caracteres en un SMS si lleva tildes, y 160 si no.'}`;
+    const name8 = named ? ', contando un nombre de 8 letras. Al revisar verás el total exacto' : '';
+    // Sin «Quitar tildes» se cuenta sobre 70. Si aún no lleva tildes y pasa de 70, se dice lo que de verdad ocupa.
+    const plain = !smsDraft.strip && !m.unicode;
+    counter.textContent = !t ? `Aún no hay mensaje. Caben ${smsDraft.strip ? 160 : 70} caracteres en un SMS.`
+      : plain && m.length <= 70 ? `${m.length} de 70 caracteres = 1 SMS por persona${name8}.`
+        : plain ? `${m.length} caracteres: pasa de 70. De momento ${m.parts === 1 ? 'es 1 SMS' : `son ${m.parts} SMS`} por persona porque no lleva tildes; con á, í, ó, ú o un emoji serían ${Math.ceil(m.length / 67)}${name8}.`
+          : `${m.length} de ${m.max} caracteres = ${m.parts} SMS por persona${name8}.${m.unicode && smsDraft.strip ? ` El límite es 70 y no 160 por: ${why}` : ''}`;
     const list = info.lists.find((l) => l.id === smsDraft.list);
     const rows = smsDraft.list === 'csv' && smsDraft.csv?.cells.length;
     estimate.textContent = t && rows ? `Coste aproximado: como mucho ${eur(rows * m.parts * info.rate * info.price)} + IVA para las ${num(rows)} filas del archivo.` : t && list?.total ? `Coste aproximado: como mucho ${eur(list.total * m.parts * info.rate * info.price)} + IVA si llegara a las ${num(list.total)} personas de la lista. Al calcular verás el de tu ciudad y los que dieron permiso.` : '';
