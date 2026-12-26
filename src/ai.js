@@ -1,8 +1,13 @@
-// Corrección con IA. El proveedor sale de la clave: «sk-ant-…» es Claude; cualquier otra, Mistral.
+// Corrección con IA. El proveedor sale de la clave: «gsk_…» es Groq, «sk-ant-…» es Claude; cualquier otra, Mistral.
 const config = require('./config');
 
 const LINKS = /\{[^}]*\}|\[[^\]]*\]|\S+@\S+|(?:https?:\/\/|www\.)\S+|\b[\w-]+(?:\.[\w-]+)+(?:\/\S*)?/g;
-const name = () => (!config.ai.key ? null : config.ai.key.startsWith('sk-ant-') ? 'Claude' : 'Mistral');
+const name = () => (!config.ai.key ? null : config.ai.key.startsWith('sk-ant-') ? 'Claude' : config.ai.key.startsWith('gsk_') ? 'Groq' : 'Mistral');
+// Los dos hablan como OpenAI. El modelo de Groq razona: con «low» basta y gasta menos.
+const OPENAI_STYLE = {
+  Groq: { path: '/openai/v1/chat/completions', base: 'groqBase', body: { model: 'openai/gpt-oss-120b', max_completion_tokens: 3000, reasoning_effort: 'low' } },
+  Mistral: { path: '/v1/chat/completions', base: 'mistralBase', body: { model: 'mistral-small-latest', max_tokens: 2000 } },
+};
 
 const RULES = `Eres corrector de español de España. Recibes el borrador de un SMS que una iglesia enviará a su gente y devuelves el mismo SMS corregido.
 
@@ -15,14 +20,15 @@ Responde solo con el SMS corregido entre <sms> y </sms>.`;
 
 async function ask(text) {
   const claude = name() === 'Claude';
+  const other = OPENAI_STYLE[name()];
   const user = `<borrador>\n${text}\n</borrador>`;
-  const res = await fetch(claude ? `${config.ai.claudeBase}/v1/messages` : `${config.ai.mistralBase}/v1/chat/completions`, {
+  const res = await fetch(claude ? `${config.ai.claudeBase}/v1/messages` : `${config.ai[other.base]}${other.path}`, {
     method: 'POST',
     signal: AbortSignal.timeout(20000),
     headers: { 'Content-Type': 'application/json', ...(claude ? { 'x-api-key': config.ai.key, 'anthropic-version': '2023-06-01' } : { Authorization: `Bearer ${config.ai.key}` }) },
     body: JSON.stringify(claude
       ? { model: config.ai.model || 'claude-haiku-5-5', max_tokens: 2000, system: RULES, messages: [{ role: 'user', content: user }] }
-      : { model: config.ai.model || 'mistral-small-latest', max_tokens: 2000, temperature: 0, messages: [{ role: 'system', content: RULES }, { role: 'user', content: user }] }),
+      : { ...other.body, ...(config.ai.model ? { model: config.ai.model } : {}), temperature: 0, messages: [{ role: 'system', content: RULES }, { role: 'user', content: user }] }),
   });
   if (!res.ok) throw new Error(`${name()} respondió ${res.status}`); // sin el cuerpo: podría repetir el mensaje
   const body = await res.json();

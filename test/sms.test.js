@@ -189,6 +189,10 @@ test('SMS de principio a fin', async (t) => {
   ai.key = 'clave-mistral';
   f = await fixed(draft);
   assert.deepStrictEqual([f.text, f.changes, f.by, asked.url, asked.headers.authorization], [reply, [['di', 'de']], 'Mistral', '/v1/chat/completions', 'Bearer clave-mistral']);
+  ai.groqBase = ai.mistralBase;
+  ai.key = 'gsk_x';
+  f = await fixed(draft);
+  assert.deepStrictEqual([f.text, f.by, asked.url, asked.body.model], [reply, 'Groq', '/openai/v1/chat/completions', 'openai/gpt-oss-120b']);
   ai.key = 'sk-ant-x';
   f = await fixed(draft);
   assert.deepStrictEqual([f.by, asked.url, asked.headers['x-api-key'], asked.body.model], ['Claude', '/v1/messages', 'sk-ant-x', 'claude-haiku-5-5']);

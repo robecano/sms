@@ -31,8 +31,8 @@ module.exports = {
   quiet: [22, 8], // de 22:00 a 8:00 los envíos piden una segunda confirmación
   // Avisos por email (opcional)
   smtp: { host: process.env.SMTP_HOST || '', port: Number(process.env.SMTP_PORT) || 465, user: process.env.SMTP_USER || '', pass: process.env.SMTP_PASS || '', from: process.env.SMTP_FROM || '' },
-  // Corrección con IA (opcional): una clave de Mistral o de Claude
-  ai: { key: (process.env.AI_KEY || '').trim(), model: process.env.AI_MODEL || '', claudeBase: 'https://api.anthropic.com', mistralBase: 'https://api.mistral.ai' },
+  // Corrección con IA (opcional): una clave de Groq, Claude o Mistral
+  ai: { key: (process.env.AI_KEY || '').trim(), model: process.env.AI_MODEL || '', claudeBase: 'https://api.anthropic.com', groqBase: 'https://api.groq.com', mistralBase: 'https://api.mistral.ai' },
   correctorBase: url(process.env.CORRECTOR_BASE_URL, 'https://api.languagetool.org'),
   smsSender: (process.env.SMS_SENDER || '').trim(), // vacío = el remitente por defecto de la cuenta
   smsConsentField: String(process.env.SMS_CONSENT_FIELD || '924396'), // campo Sí/No de PCO: Privacidad → SMS Marketing
